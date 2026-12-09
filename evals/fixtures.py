@@ -31,5 +31,8 @@ class InMemoryGitHub:
     def get_file_content(self, ref: PRRef, path: str, sha: str) -> str:
         return self._after
 
+    def list_files(self, ref: PRRef, sha: str) -> list[str]:
+        return [self._path]
+
     def create_review(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         raise AssertionError("evals must never publish")

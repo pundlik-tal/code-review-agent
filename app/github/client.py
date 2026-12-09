@@ -33,6 +33,7 @@ class GitHubClient(Protocol):
     def get_pr(self, ref: PRRef) -> dict[str, Any]: ...
     def list_pr_files(self, ref: PRRef) -> list[dict[str, Any]]: ...
     def get_file_content(self, ref: PRRef, path: str, sha: str) -> str: ...
+    def list_files(self, ref: PRRef, sha: str) -> list[str]: ...
     def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]: ...
     def create_review(self, ref: PRRef, *, head_sha: str, body: str,
                       comments: list[dict[str, Any]]) -> dict[str, Any]: ...
@@ -92,6 +93,12 @@ class HttpGitHubClient:
         resp = self._request("GET", f"{self._repo(ref)}/contents/{quote(path)}", params={"ref": sha},
                              headers={"Accept": "application/vnd.github.raw+json"})
         return resp.text
+
+    def list_files(self, ref: PRRef, sha: str) -> list[str]:
+        """Paths of all files at `sha`. GitHub truncates very large trees."""
+        tree = self._request("GET", f"{self._repo(ref)}/git/trees/{quote(sha, safe='')}",
+                             params={"recursive": "1"}).json()
+        return [entry["path"] for entry in tree.get("tree", []) if entry.get("type") == "blob"]
 
     def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]:
         """`status` ("ahead", "diverged", ...) and the changed `files` (GitHub lists at most 300)."""

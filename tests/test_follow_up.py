@@ -6,7 +6,7 @@ import pytest
 
 from app.github.client import GitHubError, HttpGitHubClient
 from app.github.url import PRRef
-from app.schemas.pr_review import FollowUpResult, FollowUpVerdict
+from app.schemas.pr_review import ContextAction, FollowUpResult, FollowUpVerdict
 from app.store import ReviewStore
 from app.tools.diff_parser import changed_lines, map_line, parse_patch
 from app.tools.history import open_findings
@@ -314,3 +314,15 @@ def test_compare_commits_calls_the_compare_endpoint():
     client = HttpGitHubClient(transport=httpx.MockTransport(handler))
     assert client.compare_commits(PRRef("acme", "shop", 7), "abc", "def")["status"] == "ahead"
     assert seen == ["/repos/acme/shop/compare/abc...def"]
+
+
+def test_no_context_is_gathered_when_there_is_nothing_new(db):
+    finish = ContextAction(thought="t", action="finish")
+    server = Server(db, llm=llm_for(DIVISION, VAT, context=[finish]), gather_context=True)
+    server.submit()
+    server.gh.pr["head"] = {"sha": "def456"}                        # new commit, file not in the compare
+    server.llm = FakeLLM()                                          # any call would fail
+
+    report_of(server, server.submit())
+
+    assert server.llm.calls == []

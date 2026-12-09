@@ -47,6 +47,14 @@ class ReviewPass(BaseModel):
     findings: list[PRFinding]
 
 
+class ContextAction(BaseModel):
+    """One step of the context-gathering ReAct loop: why, which tool, and its argument."""
+
+    thought: str
+    action: Literal["search_callers", "read_file", "finish"]
+    argument: str = ""  # function name for search_callers, file path for read_file
+
+
 class FindingVerdict(BaseModel):
     index: int  # position of the finding in the list that was sent for verification
     verdict: Verdict

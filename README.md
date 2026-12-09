@@ -37,7 +37,8 @@ Set `LLM_MODEL` explicitly (defaults can go stale). Use a model with structured-
 Adding a provider = one entry in `app/providers.py`.
 
 **Privacy:** the PR title/description, the diff and the full text of the reviewed file are sent to the
-configured LLM provider. Do not point this at code you may not share with that provider.
+configured LLM provider. With [context gathering](#context-gathering-react-step) on, other Python files from the
+repository can be sent too. Do not point this at code you may not share with that provider.
 
 ## GitHub access
 
@@ -81,7 +82,7 @@ The web UI and API don't review the same thing twice. A submit returns the store
 - the PR (owner/repo/number, however the URL is written);
 - its code: head commit SHA and base branch;
 - the backend settings: LLM provider and model, max passes, confidence threshold, file size limit,
-  agent and prompt versions, and the prompt files' contents.
+  context gathering on or off, agent and prompt versions, and the prompt files' contents.
 
 Editing only the PR title or description does not trigger a new review. Failed reviews are never reused.
 "Re-review anyway" (`force: true`) runs a fresh one. If you change review logic in code, bump `AGENT_VERSION`
@@ -113,19 +114,160 @@ provide the comparison.
 | `LLM_PROVIDER`, `LLM_MODEL`, `<PROVIDER>_API_KEY` | See above. Startup fails naming the missing variable. |
 | `GITHUB_TOKEN` | GitHub access token (optional for public repos; required to publish). |
 | `REVIEW_DB_PATH` | SQLite file for review jobs (default `reviews.db`). |
+| `GATHER_CONTEXT` | `true` turns on [context gathering](#context-gathering-react-step) (default off). |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional tracing (default project `pr-review-agent`). Run metadata has no code or PR content, but LangSmith also records LLM call inputs/outputs, which **include the diff and file source**: leave tracing off for code you can't share with LangSmith. |
 | `APP_ENV` | Label sent as trace metadata. |
 
 Fixed in `app/config.py`: max 2 review passes, confidence threshold 0.6, reviewed file ≤ 60,000 characters,
 LLM timeout 60 s, 1 LLM retry, GitHub timeout 20 s.
 
+## Context gathering (ReAct step)
+
+By default the agent sees only the reviewed file, so it can't tell that a change breaks a caller elsewhere.
+With `GATHER_CONTEXT=true`, a `gather_context` step runs once before the first review pass. The LLM works in a
+Reason + Act loop: it picks a tool, reads the result, and picks again until it chooses to finish.
+
+| Tool | What it does |
+|---|---|
+| `search_callers(function_name)` | Finds calls to that name in the repository's Python files, nearest folders first. |
+| `read_file(path)` | Returns one other Python file from the repository. |
+| `finish` | Ends the loop. |
+
+The results are given to the reviewer, verifier and evaluator. Findings are still reported only on the reviewed
+file. If gathering fails (LLM error, rate limit), the review continues with whatever was collected.
+
+Limits: 5 tool calls, 20 files fetched, 20 caller matches per search, 4,000 characters per result. Calls are
+matched by name only, so same-named methods also show up, and large repositories are only partly searched.
+
+Cost: up to 5 extra LLM calls and about 21 extra GitHub requests per review. Set `GITHUB_TOKEN`; without it the
+limit is 60 requests an hour.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    user([User])
+
+    subgraph local["Local machine"]
+        ui["Web UI<br/>app/static/index.html"]
+        api["FastAPI backend<br/>app/api.py"]
+        cli["CLI<br/>app/main.py"]
+        graph_["LangGraph workflow<br/>app/graph"]
+        tools["Deterministic tools<br/>app/tools"]
+        pub["Publisher<br/>app/publisher.py"]
+        db[("SQLite<br/>app/store.py")]
+        ghc["GitHub client<br/>app/github"]
+        llm["LLM adapter<br/>app/llm.py, app/providers.py"]
+    end
+
+    github[["GitHub REST API"]]
+    provider[["LLM provider"]]
+    smith[["LangSmith, optional"]]
+
+    user --> ui
+    user --> cli
+    ui -->|HTTP| api
+    api -->|background job| graph_
+    api <-->|jobs, reports, cache| db
+    api -->|publish on request| pub
+    cli --> graph_
+    cli -->|"--publish"| pub
+    graph_ --> tools
+    graph_ --> ghc
+    graph_ --> llm
+    pub --> ghc
+    ghc <--> github
+    llm <--> provider
+    graph_ -.->|traces| smith
+```
+
+## Request sequence (web UI)
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant UI as Web UI
+    participant API as FastAPI
+    participant DB as SQLite
+    participant W as Workflow
+    participant GH as GitHub
+    participant L as LLM
+
+    U->>UI: Paste PR URL
+    UI->>API: POST /api/reviews
+    API->>GH: Get current head SHA and base branch
+    API->>DB: Look for a reusable review
+    alt Stored result matches, or same review already running
+        DB-->>API: Existing job
+        API-->>UI: 202 with existing id
+    else No match
+        API->>DB: Create job (running)
+        API-->>UI: 202 with new id
+        API->>W: Run in background
+        W->>DB: Load previous review (baseline)
+        W->>GH: PR details, changed files, file source
+        opt Follow-up with new commits
+            W->>GH: Compare last reviewed commit to head
+        end
+        opt Follow-up with earlier findings and changed code
+            W->>L: Which earlier findings are resolved?
+        end
+        opt Context gathering on, and something to review
+            loop Until the LLM finishes, at most 5 tool calls
+                W->>L: Which tool next?
+                W->>GH: List files or read a file
+            end
+        end
+        loop Up to 2 passes, skipped if nothing new
+            W->>L: Review changes
+            opt Candidate findings exist
+                W->>L: Verify findings
+            end
+            W->>L: Evaluate review
+        end
+        W->>DB: Save report
+    end
+
+    loop Until the job finishes
+        UI->>API: GET /api/reviews/{id}
+        API->>DB: Read job
+        API-->>UI: Status and report
+    end
+    UI-->>U: Show findings
+
+    opt User clicks Publish to GitHub
+        UI->>API: POST /api/reviews/{id}/publish
+        API->>DB: Get findings already posted
+        API->>GH: Create one review (event=COMMENT)
+        API->>DB: Mark as published
+        API-->>UI: Review URL
+    end
+```
+
 ## How it works
 
+```mermaid
+flowchart TD
+    start([PR URL]) --> validate[validate_pr_url]
+    validate --> details[fetch_pr_details]
+    details --> diff[fetch_pr_diff]
+    diff --> analyze[analyze_changes]
+    analyze -->|first review| context["gather_context<br/>(optional ReAct loop)"]
+    analyze -->|follow-up| previous[check_previous]
+    previous -->|new changes| context
+    context --> review[review_changes]
+    previous -->|nothing new| aggregate[aggregate_findings]
+    review --> verify[verify_findings]
+    verify --> evaluate[evaluate_review]
+    evaluate --> route{route_decision}
+    route -->|another pass| review
+    route -->|done| aggregate
+    aggregate --> finalize[finalize_review]
+    finalize --> done([Report])
 ```
-validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → [check_previous] → review_changes
-      → verify_findings → evaluate_review → route_decision ─┬→ review_changes (another pass)
-                                                            └→ aggregate_findings → finalize_review
-```
+
+Not drawn: if any step fails or the input is invalid, the workflow jumps straight to `finalize_review`,
+which reports the error.
 
 | Node | What it does | LLM? |
 |---|---|---|
@@ -134,6 +276,7 @@ validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → [
 | `fetch_pr_diff` | Changed files; applies the one-`.py`-file rule; fetches the file at the head SHA. | no |
 | `analyze_changes` | Parses hunks (exact new-file line numbers), AST analysis, secret scan on added lines. | no |
 | `check_previous` | Follow-ups only: moves earlier findings to their new lines and decides which are still open or resolved. Skips straight to `aggregate_findings` if nothing new needs review. | yes |
+| `gather_context` | Only with `GATHER_CONTEXT=true`: the LLM looks up callers and related files. Skipped otherwise. | yes |
 | `review_changes` | Reviews the diff in the context of the full file across the 7 categories. | yes |
 | `verify_findings` | Drops findings on lines that don't exist, demotes findings on untouched lines to file-level, then a skeptical LLM pass confirms/adjusts/rejects each; low-confidence findings are removed. | yes |
 | `evaluate_review` | Scores completeness, accuracy, false-positive risk; lists gaps. | yes |
@@ -149,9 +292,12 @@ Finding format: `file`, `line` (new-file line, or `null` for file-level), `sever
 pinned to the reviewed commit: inline comments for findings on diff lines, file-level findings in the review
 body. It never approves or requests changes, and nothing is posted unless you ask.
 
-**Prompt-injection posture:** PR title, description, diff and source are untrusted; they are wrapped in tags
-and the prompts instruct the model to treat them as data. The agent has no tools that act on PR content
-(nothing from the PR is executed), and the LLM cannot redirect findings to other files (the file is pinned).
+**Prompt-injection posture:** PR title, description, diff, source and related files are untrusted; they are
+wrapped in tags and the prompts instruct the model to treat them as data. Nothing from the PR is executed, and
+the LLM cannot redirect findings to other files (the file is pinned). With context gathering on, the LLM does
+choose tool calls, so injected text could influence which files it reads and what the review says. The tools
+are read-only, limited to Python files listed in the same repository at the head commit, and capped at 5 calls.
+Known secret patterns are redacted from those files, on a best-effort basis.
 
 ## Tests and evals
 
@@ -180,6 +326,6 @@ swallowed exception) and 1 clean refactor to measure false positives.
 ## Layout
 
 `app/graph` (state, workflow, routing) · `app/github` (url parsing, REST client) · `app/tools`
-(diff_parser, context, secret_scan, findings, history, code_analyzer) · `app/schemas/pr_review.py` ·
+(diff_parser, context, context_gatherer, secret_scan, findings, history, code_analyzer) · `app/schemas/pr_review.py` ·
 `app/prompts` (versioned `.txt`) · `app/llm.py`, `app/providers.py` · `app/report.py` · `app/publisher.py` ·
 `app/store.py` (SQLite) · `app/fingerprint.py` · `samples/` (demo PRs, see samples/README.md) · `app/api.py` + `app/static/index.html` · `app/main.py` (CLI) · `evals/`.

@@ -13,8 +13,8 @@ from app.providers import resolve_provider
 logger = logging.getLogger(__name__)
 
 AGENT_NAME = "pr-review-agent"
-AGENT_VERSION = "2.1.0"
-PROMPT_VERSION = "2.1.0"  # must match the `# version:` header in every prompt file
+AGENT_VERSION = "2.2.0"
+PROMPT_VERSION = "2.2.0"  # must match the `# version:` header in every prompt file
 
 MAX_REVIEW_PASSES = 2
 CONFIDENCE_THRESHOLD = 0.6
@@ -44,6 +44,7 @@ class Settings:
     llm_timeout_s: float = 60.0
     llm_retries: int = 1  # extra attempts after a timeout / invalid structured output
     github_timeout_s: float = 20.0
+    gather_context: bool = False  # ReAct step that reads other repo files before reviewing
 
 
 def _truthy(value: str | None) -> bool:
@@ -89,6 +90,7 @@ def load_settings(
         environment=(env.get("APP_ENV") or "local").strip(),
         github_token=(env.get("GITHUB_TOKEN") or "").strip(),
         review_db_path=(env.get("REVIEW_DB_PATH") or "").strip() or "reviews.db",
+        gather_context=_truthy(env.get("GATHER_CONTEXT")),
     )
 
 

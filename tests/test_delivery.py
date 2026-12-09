@@ -171,7 +171,8 @@ def test_changed_code_is_reviewed_again(db, change):
 
 
 @pytest.mark.parametrize("settings", [{"llm_model": "other-model"}, {"llm_provider": "anthropic"},
-                                      {"confidence_threshold": 0.8}, {"max_review_passes": 3}])
+                                      {"confidence_threshold": 0.8}, {"max_review_passes": 3},
+                                      {"gather_context": True}])
 def test_changed_backend_settings_are_reviewed_again(db, settings):
     first = Server(db).submit()
     second = Server(db, **settings).submit()
