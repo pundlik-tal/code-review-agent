@@ -66,10 +66,31 @@ python -m app.main --pr-url ... --publish     # also post the review to the PR (
 pytest                                        # unit tests: no network, no API keys needed
 ```
 
-API: `POST /api/reviews {"pr_url": ...}` → `202 {id}`; `GET /api/reviews/{id}` → status + report;
-`POST /api/reviews/{id}/publish` → posts the review (once). Jobs are stored in SQLite
+API: `POST /api/reviews {"pr_url": ..., "force": false}` → `202 {id, status, cached}`;
+`GET /api/reviews/{id}` → status + report; `POST /api/reviews/{id}/publish` → posts the review (once);
+`GET /api/pulls` → reviewed PRs with their review counts;
+`GET /api/pulls/{owner}/{repo}/{number}/reviews` → every completed review of one PR. Jobs are stored in SQLite
 (`REVIEW_DB_PATH`, default `reviews.db`); jobs still running at restart are marked `error: interrupted`.
 The server has no user authentication: bind it to localhost only.
+
+## Stored reviews
+
+The web UI and API don't review the same thing twice. A submit returns the stored result
+(`cached: true`, no LLM call) when a completed review matches all of:
+
+- the PR (owner/repo/number, however the URL is written);
+- its code: head commit SHA and base branch;
+- the backend settings: LLM provider and model, max passes, confidence threshold, file size limit,
+  agent and prompt versions, and the prompt files' contents.
+
+Editing only the PR title or description does not trigger a new review. Failed reviews are never reused.
+"Re-review anyway" (`force: true`) runs a fresh one. If you change review logic in code, bump `AGENT_VERSION`
+in `app/config.py` so older results stop matching. Settings are read at startup, so restart the server after
+editing `.env`.
+
+The **Reviewed PRs** list shows how many times each PR was actually reviewed and opens any past run.
+Reviews saved before this feature are listed but never reused. Each run is independent: publishing a
+re-review can repeat comments already posted from an earlier one. The CLI always runs a fresh review.
 
 ## Configuration (`.env`)
 
@@ -143,4 +164,4 @@ swallowed exception) and 1 clean refactor to measure false positives.
 `app/graph` (state, workflow, routing) · `app/github` (url parsing, REST client) · `app/tools`
 (diff_parser, context, secret_scan, findings, code_analyzer) · `app/schemas/pr_review.py` ·
 `app/prompts` (versioned `.txt`) · `app/llm.py`, `app/providers.py` · `app/report.py` · `app/publisher.py` ·
-`app/store.py` (SQLite) · `samples/` (demo PRs, see samples/README.md) · `app/api.py` + `app/static/index.html` · `app/main.py` (CLI) · `evals/`.
+`app/store.py` (SQLite) · `app/fingerprint.py` · `samples/` (demo PRs, see samples/README.md) · `app/api.py` + `app/static/index.html` · `app/main.py` (CLI) · `evals/`.

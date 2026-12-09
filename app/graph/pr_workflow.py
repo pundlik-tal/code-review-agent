@@ -112,6 +112,7 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
         meta = {"title": pr.get("title", ""), "body": pr.get("body") or "",
                 "author": (pr.get("user") or {}).get("login"), "state": pr.get("state"),
                 "merged": bool(pr.get("merged")), "base_sha": (pr.get("base") or {}).get("sha"),
+                "base_ref": (pr.get("base") or {}).get("ref"),
                 "head_sha": (pr.get("head") or {}).get("sha"), "html_url": pr.get("html_url"),
                 "changed_files": pr.get("changed_files")}
         if not meta["head_sha"]:

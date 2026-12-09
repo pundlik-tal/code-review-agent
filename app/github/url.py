@@ -25,6 +25,11 @@ class PRRef:
     def slug(self) -> str:
         return f"{self.owner}/{self.repo}#{self.number}"
 
+    @property
+    def key(self) -> str:
+        """Identity of the PR: GitHub owner and repo names are case-insensitive."""
+        return self.slug.lower()
+
 
 def parse_pr_url(url: str) -> PRRef:
     match = _PR_URL.match((url or "").strip())

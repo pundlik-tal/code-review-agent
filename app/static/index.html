@@ -29,7 +29,7 @@
 
   /* ---------- header ---------- */
   header.app { background:var(--surface); border-bottom:1px solid var(--line); }
-  .bar { max-width:920px; margin:0 auto; padding:14px 20px; display:flex; align-items:center; gap:12px; }
+  .bar { max-width:1280px; margin:0 auto; padding:14px 20px; display:flex; align-items:center; gap:12px; }
   .logo { width:34px; height:34px; border-radius:9px; background:var(--brand); display:grid; place-items:center; flex:none; }
   .logo svg { width:20px; height:20px; }
   .bar h1 { margin:0; font-size:18px; letter-spacing:-.01em; line-height:1.2; }
@@ -37,12 +37,11 @@
   .bar .badge { margin-left:auto; font-size:12px; color:var(--muted); border:1px solid var(--line);
                 padding:3px 10px; border-radius:999px; white-space:nowrap; }
 
-  main { max-width:920px; margin:0 auto; padding:28px 20px 72px; }
+  .layout { display:grid; grid-template-columns:320px minmax(0,1fr); gap:8px; max-width:1280px; margin:0 auto;
+            align-items:start; }
+  main { width:100%; max-width:920px; margin:0 auto; padding:16px 20px 72px; }
 
-  /* ---------- hero / form ---------- */
-  .hero { text-align:center; padding:12px 0 22px; }
-  .hero h2 { margin:0 0 6px; font-size:28px; letter-spacing:-.02em; }
-  .hero p { margin:0 auto; max-width:560px; color:var(--muted); }
+  /* ---------- form ---------- */
   form { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px;
          box-shadow:var(--shadow); }
   label { display:block; font-size:13px; font-weight:600; margin-bottom:6px; }
@@ -123,6 +122,45 @@
   .empty { text-align:center; padding:28px 12px; }
   .empty .big { font-size:34px; }
 
+  /* ---------- stored result / history ---------- */
+  .stored { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap;
+            border-color:var(--brand); background:var(--brand-soft); padding:12px 18px; }
+  .sidebar { position:sticky; top:16px; max-height:calc(100vh - 32px); display:flex; flex-direction:column;
+             margin:16px 0 16px 20px; background:var(--surface); border:1px solid var(--line); border-radius:12px;
+             box-shadow:var(--shadow); overflow:hidden; }
+  .side-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px; padding:14px 16px 10px; }
+  .side-head h2 { margin:0; font-size:15px; }
+  #search { margin:0 12px 12px; padding:8px 10px; font:inherit; font-size:13.5px; border:1px solid var(--line);
+            border-radius:8px; background:var(--bg); color:var(--ink); }
+  #search:focus { outline:2px solid var(--brand); outline-offset:1px; }
+  #history { overflow-y:auto; border-top:1px solid var(--line); }
+  #history > .meta { padding:18px 16px; text-align:center; }
+  .pr + .pr { border-top:1px solid var(--line); }
+  .prrow, .run { display:block; width:100%; text-align:left; white-space:normal; background:transparent;
+                 color:var(--ink); font-weight:400; font-size:13px; line-height:1.45; border:0; border-radius:0;
+                 border-left:3px solid transparent; }
+  .prrow { padding:11px 14px 11px 13px; }
+  .prrow:hover, .run:hover { background:var(--soft); }
+  .prrow:focus-visible, .run:focus-visible { outline-offset:-2px; }
+  .prrow[aria-current=true], .run[aria-current=true] { background:var(--brand-soft); border-left-color:var(--brand); }
+  .line { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .clip { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .count { flex:none; font-size:11.5px; background:var(--soft); border:1px solid var(--line); border-radius:999px;
+           padding:0 8px; color:var(--muted); }
+  .status { font-size:12px; font-weight:600; }
+  .status::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor;
+                    margin-right:6px; vertical-align:1px; }
+  .status.changes { color:var(--critical); } .status.comment { color:var(--medium); } .status.clean { color:var(--ok); }
+  .runs { background:var(--bg); border-top:1px solid var(--line); }
+  .runs > .meta { padding:10px 16px; }
+  .run { padding:8px 14px 8px 25px; }
+  .run + .run { border-top:1px solid var(--line); }
+  @media (max-width:960px) {
+    .layout { grid-template-columns:minmax(0,1fr); }
+    main { padding-bottom:24px; }
+    .sidebar { order:2; position:static; max-height:70vh; margin:0 20px 32px; }
+  }
+
   footer { margin-top:40px; text-align:center; color:var(--muted); font-size:12.5px; }
 </style>
 </head>
@@ -143,13 +181,14 @@
   </div>
 </header>
 
-<main>
-  <section class="hero">
-    <h2>Review a pull request</h2>
-    <p>Paste a GitHub pull request link. The agent reads the change and reports bugs, security issues,
-       performance problems and missing edge cases, with file and line references and suggested fixes.</p>
-  </section>
+<div class="layout">
+<aside class="sidebar" aria-label="Reviewed pull requests">
+  <div class="side-head"><h2>Reviewed PRs</h2><span class="meta" id="prcount"></span></div>
+  <input id="search" type="search" placeholder="Search repo, title or number" aria-label="Search reviewed PRs" hidden>
+  <div id="history"></div>
+</aside>
 
+<main>
   <form id="form">
     <label for="url">GitHub Pull Request URL</label>
     <div class="field">
@@ -165,29 +204,82 @@
 
   <footer>Automated reviews can be wrong. Verify findings before acting on them.</footer>
 </main>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const SEVS = ["critical", "high", "medium", "low"];
-let timer = null, clock = null, current = null, filter = null;
+const VERDICTS = {changes_requested: ["changes", "Changes requested"], comment: ["comment", "Comments only"],
+                  no_issues: ["clean", "No issues found"]};
+// `view` changes whenever something else takes over the result area, so late responses are ignored.
+let view = 0, clock = null, current = null, filter = null;
+const expanded = new Set();
 
-$("form").addEventListener("submit", async (e) => {
+const when = (iso) => new Date(iso).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const status = (verdict) => {
+  const [cls, text] = VERDICTS[verdict] || VERDICTS.comment;
+  return `<span class="status ${cls}">${text}</span>`;
+};
+const prKey = (owner, repo, number) => `${owner}/${repo}#${number}`.toLowerCase();
+
+// Highlight the PR and the run that are open in the result area.
+function markActive() {
+  const ref = current?.row.report?.pr?.ref;
+  const key = ref ? prKey(ref.owner, ref.repo, ref.number) : null;
+  document.querySelectorAll(".prrow").forEach(b => b.setAttribute("aria-current", b.dataset.key === key));
+  document.querySelectorAll(".run").forEach(b => b.setAttribute("aria-current", b.dataset.id === current?.id));
+}
+
+async function getJSON(url, options) {
+  const r = await fetch(url, options);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
+  return body;
+}
+
+function takeOver() {
+  clearInterval(clock);
+  setBusy(false);
+  current = null;
+  markActive();
+  return ++view;
+}
+
+$("form").addEventListener("submit", (e) => {
   e.preventDefault();
-  clearTimeout(timer);
+  submitReview($("url").value.trim(), false);
+});
+
+async function submitReview(prUrl, force) {
+  const mine = takeOver();
   setBusy(true);
   loading("Submitting…");
   try {
-    const r = await fetch("/api/reviews", {method: "POST", headers: {"Content-Type": "application/json"},
-                                           body: JSON.stringify({pr_url: $("url").value.trim()})});
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
-    poll(body.id, Date.now());
+    const body = await getJSON("/api/reviews", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                body: JSON.stringify({pr_url: prUrl, force})});
+    if (mine !== view) return;
+    if (body.cached) openReview(body.id, {cached: true});
+    else poll(body.id, Date.now());
   } catch (err) {
-    notice("error", "Could not start the review", err.message);
+    if (mine !== view) return;
     setBusy(false);
+    notice("error", "Could not start the review", err.message);
   }
-});
+}
+
+async function openReview(id, note) {
+  const mine = takeOver();
+  try {
+    const row = await getJSON(`/api/reviews/${id}`);
+    if (mine !== view) return;
+    current = {id, row, note}; filter = null; render();
+    $("out").scrollIntoView({block: "nearest"});
+  } catch (err) {
+    if (mine === view) notice("error", "Could not load the review", err.message);
+  }
+}
 
 function setBusy(b) {
   $("go").disabled = b;
@@ -206,6 +298,8 @@ function notice(kind, title, text) {
 }
 
 async function poll(id, started) {
+  const mine = view;
+  setBusy(true);
   loading("Reviewing the pull request…");
   const tick = () => {
     const el = $("elapsed");
@@ -214,11 +308,13 @@ async function poll(id, started) {
   clearInterval(clock); clock = setInterval(tick, 1000);
   const step = async () => {
     try {
-      const r = await fetch(`/api/reviews/${id}`);
-      const row = await r.json();
-      if (row.status === "running") { timer = setTimeout(step, 2000); return; }
+      const row = await getJSON(`/api/reviews/${id}`);
+      if (row.status === "running") { setTimeout(step, 2000); return; }
+      loadHistory();
+      if (mine !== view) return;
       clearInterval(clock); setBusy(false); current = {id, row}; filter = null; render();
     } catch (err) {
+      if (mine !== view) return;
       clearInterval(clock); setBusy(false);
       notice("error", "Lost connection to the server", err.message);
     }
@@ -226,8 +322,21 @@ async function poll(id, started) {
   step();
 }
 
+function banner(row, note) {
+  if (!note) return "";
+  const model = esc(row.llm_model || "unknown model");
+  if (note.cached) {
+    return `<div class="card stored"><div><strong>Stored result from ${esc(when(row.created_at))}</strong>
+      <div class="meta">Reviewed with ${model}. No code or settings changes since.</div></div>
+      <button type="button" class="ghost" id="again">Re-review anyway</button></div>`;
+  }
+  return `<div class="card stored"><div><strong>Review #${note.run} of ${note.total}</strong>
+    <div class="meta">${esc(when(row.created_at))} · ${model}</div></div></div>`;
+}
+
 function render() {
-  const {id, row} = current, rep = row.report;
+  const {id, row, note} = current, rep = row.report;
+  markActive();
   if (!rep || rep.completion_status !== "completed") {
     const invalid = rep && rep.completion_status === "invalid_input";
     notice(invalid ? "info" : "error", invalid ? "This PR can't be reviewed yet" : "The review could not be completed",
@@ -238,7 +347,7 @@ function render() {
   const [vcls, vtxt] = s.changes_requested ? ["changes", `Changes requested: ${s.changes_requested}`]
                      : rep.verdict === "no_issues" ? ["clean", "No issues found"] : ["comment", "Comments only"];
   const prUrl = rep.pr.ref ? `https://github.com/${rep.pr.ref.owner}/${rep.pr.ref.repo}/pull/${rep.pr.ref.number}` : "";
-  let html = `<div class="card">
+  let html = banner(row, note) + `<div class="card">
     <div class="verdict"><span class="vchip ${vcls}">${esc(vtxt)}</span>
       <span class="meta">${s.total} finding${s.total === 1 ? "" : "s"} · ${rep.metrics.passes} review pass${rep.metrics.passes === 1 ? "" : "es"}</span></div>
     <div class="prtitle">${esc(rep.pr.title)}</div>
@@ -269,6 +378,8 @@ function render() {
   }
   $("out").innerHTML = html;
 
+  const again = $("again");
+  if (again) again.addEventListener("click", () => submitReview(row.pr_url, true));
   document.querySelectorAll(".stat").forEach(b => b.addEventListener("click", () => {
     filter = filter === b.dataset.sev ? null : b.dataset.sev; render();
   }));
@@ -297,6 +408,82 @@ function render() {
     });
   }
 }
+
+async function loadHistory() {
+  let prs;
+  try { prs = await getJSON("/api/pulls"); }
+  catch (err) {
+    $("history").innerHTML = `<div class="meta">Could not load reviewed PRs: ${esc(err.message)}</div>`;
+    return;
+  }
+  $("prcount").textContent = prs.length || "";
+  $("search").hidden = !prs.length;
+  $("history").innerHTML = prs.length ? `<div class="meta" id="nomatch" hidden>No matching pull requests.</div>`
+    : `<div class="meta">Pull requests you review will be listed here.</div>`;
+  prs.forEach(p => {
+    const path = `${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/${p.number}`;
+    const key = prKey(p.owner, p.repo, p.number);
+    const name = `${p.owner}/${p.repo}#${p.number}`;
+    const item = document.createElement("div");
+    item.className = "pr";
+    item.dataset.search = `${name} ${p.title || ""}`.toLowerCase();
+    item.innerHTML = `<button type="button" class="prrow" data-key="${esc(key)}" aria-expanded="false" title="${esc(name)}">
+        <span class="line"><b class="clip">${esc(p.repo)}#${p.number}</b>
+          <span class="count">Reviewed ${plural(p.review_count, "time")}</span></span>
+        <span class="clip" style="display:block">${esc(p.title)}</span>
+        <span class="line">${status(p.verdict)}<span class="meta">${plural(p.finding_count, "finding")}</span></span>
+        <span class="meta clip" style="display:block">${esc(p.owner)} · ${esc(when(p.last_reviewed_at))}</span>
+      </button><div class="runs" hidden></div>`;
+    const row = item.querySelector(".prrow"), runs = item.querySelector(".runs");
+    const show = (open) => {
+      row.setAttribute("aria-expanded", open);
+      runs.hidden = !open;
+      if (open) { expanded.add(key); loadRuns(path, runs); } else expanded.delete(key);
+    };
+    // One click opens the latest review and lists all runs; clicking the open PR again collapses it.
+    row.addEventListener("click", () => {
+      if (!runs.hidden && row.getAttribute("aria-current") === "true") return show(false);
+      show(true);
+      openReview(p.latest_review_id, {run: p.review_count, total: p.review_count});
+    });
+    $("history").appendChild(item);
+    if (expanded.has(key)) show(true);
+  });
+  applySearch();
+  markActive();
+}
+
+async function loadRuns(path, box) {
+  try {
+    const runs = await getJSON(`/api/pulls/${path}/reviews`);
+    box.innerHTML = "";
+    runs.forEach(r => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "run";
+      b.dataset.id = r.id;
+      b.innerHTML = `<span class="line"><b>#${r.run}</b><span class="meta">${esc(when(r.created_at))}</span></span>
+        <span class="line">${status(r.verdict)}<span class="meta">${plural(r.finding_count, "finding")}</span></span>
+        <span class="meta clip" style="display:block">${esc(r.llm_model || "unknown model")} · ${esc(r.head_sha || "unknown commit")}</span>`;
+      b.addEventListener("click", () => openReview(r.id, {run: r.run, total: runs.length}));
+      box.appendChild(b);
+    });
+    markActive();
+  } catch (err) {
+    box.innerHTML = `<div class="meta">Could not load the reviews: ${esc(err.message)}</div>`;
+  }
+}
+
+function applySearch() {
+  const query = $("search").value.trim().toLowerCase();
+  const items = [...document.querySelectorAll(".pr")];
+  items.forEach(item => item.hidden = !item.dataset.search.includes(query));
+  const none = $("nomatch");
+  if (none) none.hidden = items.some(item => !item.hidden);
+}
+
+$("search").addEventListener("input", applySearch);
+loadHistory();
 </script>
 </body>
 </html>
