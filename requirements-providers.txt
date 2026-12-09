@@ -1,0 +1,6 @@
+# Optional provider packages. Install only what you need, e.g.  pip install langchain-anthropic
+langchain-openai>=1.0          # LLM_PROVIDER=openai or openrouter
+langchain-anthropic>=1.0       # LLM_PROVIDER=anthropic
+langchain-google-genai>=3.0    # LLM_PROVIDER=google
+langchain-mistralai>=1.0       # LLM_PROVIDER=mistral
+langchain-ollama>=1.0          # LLM_PROVIDER=ollama
