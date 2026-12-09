@@ -26,6 +26,7 @@ from app.schemas.pr_review import (
 )
 from app.tools.code_analyzer import analyze_source
 from app.tools.context import ReviewInputError, select_review_file
+from app.tools.context_gatherer import RepoTools, gather
 from app.tools.diff_parser import changed_lines, map_line, parse_patch, render_numbered, render_source
 from app.tools.findings import LINE_WINDOW, anchor_finding, dedupe, sort_findings
 from app.tools.history import already_reported
@@ -37,6 +38,7 @@ STEPS_PER_PASS = 3  # review_changes, verify_findings, evaluate_review (+ route_
 MAX_BODY_CHARS = 2000
 MAX_COMPARE_FILES = 300  # GitHub's compare endpoint lists no more than this
 CHECK_PREVIOUS = "check_previous"
+GATHER_CONTEXT = "gather_context"
 
 
 def recursion_limit(max_passes: int) -> int:
@@ -47,7 +49,8 @@ def recursion_limit(max_passes: int) -> int:
 # How each node does its work. Used only for the execution trace shown in reports and demos.
 NODE_KIND = {
     "validate_pr_url": "code", "fetch_pr_details": "tool:github", "fetch_pr_diff": "tool:github",
-    "analyze_changes": "code", "check_previous": "code+llm", "review_changes": "llm", "verify_findings": "code+llm",
+    "analyze_changes": "code", "check_previous": "code+llm", "gather_context": "llm+tool:github",
+    "review_changes": "llm", "verify_findings": "code+llm",
     "evaluate_review": "llm", "route_decision": "code", "aggregate_findings": "code", "finalize_review": "code",
 }
 
@@ -96,6 +99,8 @@ def _diff_payload(state: PRReviewState) -> str:
     ]
     if state.get("delta_patch"):
         parts.append(f"<new_changes>\n{render_numbered(parse_patch(state['delta_patch']))}\n</new_changes>")
+    if state.get("related_context"):
+        parts.append(f"<related_context>\n{state['related_context']}\n</related_context>")
     return "\n\n".join(parts)
 
 
@@ -277,6 +282,21 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
                           stop_reason="no_new_changes")
         return update
 
+    def gather_context(state: PRReviewState) -> dict[str, Any]:
+        """ReAct step: the LLM chooses what else to read. Runs once, before the first review pass."""
+        started = time.perf_counter()
+        tools = RepoTools(github, _ref(state), state["pr_meta"]["head_sha"], state["target_file"])
+        found = gather(llm, tools, _diff_payload(state))
+        log = state["tool_log"]
+        for action, _, ok in found.calls:
+            log = _log({**state, "tool_log": log}, action, GATHER_CONTEXT, started, ok)
+        steps = ", ".join(f"{a}({arg})" + ("" if ok else " [failed]") for a, arg, ok in found.calls)
+        detail = f"{len(found.calls)} tool call(s)" + (f": {steps}" if steps else "")
+        if found.error:
+            detail += f"; stopped early: {found.error}"
+        return {"related_context": found.context, "tool_log": log, "status": "context_gathered",
+                "_detail": detail}
+
     def review_changes(state: PRReviewState) -> dict[str, Any]:
         pass_no = state["pass_no"] + 1
         flags = state["analysis"].get("security_flags", [])
@@ -413,10 +433,16 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
                      ("review_changes", "verify_findings"), ("verify_findings", "evaluate_review"),
                      ("evaluate_review", "route_decision")]:
         graph.add_conditional_edges(src, next_unless_error(dst), {dst: dst, FINISH: FINISH})
+    # Only the first review goes through gather_context; the reflection loop skips back past it.
+    first_review = REVIEW_AGAIN
+    if settings.gather_context:
+        first_review = GATHER_CONTEXT
+        graph.add_node(GATHER_CONTEXT, _timed(GATHER_CONTEXT, gather_context))
+        graph.add_edge(GATHER_CONTEXT, REVIEW_AGAIN)
     graph.add_conditional_edges("analyze_changes", next_after_analysis,
-                                {CHECK_PREVIOUS: CHECK_PREVIOUS, REVIEW_AGAIN: REVIEW_AGAIN, FINISH: FINISH})
+                                {CHECK_PREVIOUS: CHECK_PREVIOUS, REVIEW_AGAIN: first_review, FINISH: FINISH})
     graph.add_conditional_edges(CHECK_PREVIOUS, next_after_history,
-                                {REVIEW_AGAIN: REVIEW_AGAIN, AGGREGATE: AGGREGATE, FINISH: FINISH})
+                                {REVIEW_AGAIN: first_review, AGGREGATE: AGGREGATE, FINISH: FINISH})
     graph.add_conditional_edges("route_decision", next_after_decision,
                                 {REVIEW_AGAIN: REVIEW_AGAIN, AGGREGATE: AGGREGATE})
     graph.add_edge("aggregate_findings", FINISH)

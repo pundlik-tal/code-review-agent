@@ -30,3 +30,12 @@ def scan_added_lines(path: str, added: list[tuple[int, str]]) -> list[PRFinding]
                     confidence=0.9))
                 break
     return findings
+
+
+def redact(text: str) -> str:
+    """Best-effort removal of secrets from code before it is sent to the LLM."""
+    for label, pattern in _PATTERNS:
+        if label == "private key block" and pattern.search(text):
+            return "[REDACTED: contains a private key]"  # the pattern matches only the header line
+        text = pattern.sub("[REDACTED]", text)
+    return text

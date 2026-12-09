@@ -45,6 +45,18 @@ def test_list_files_paginates():
     assert len(files) == 101 and files[-1]["filename"] == "last.py"
 
 
+def test_list_files_returns_only_files_of_the_tree():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"tree": [{"path": "app", "type": "tree"},
+                                                  {"path": "app/pay.py", "type": "blob"}]})
+
+    assert client(handler).list_files(REF, "abc123") == ["app/pay.py"]
+    assert seen["url"] == "https://api.github.com/repos/acme/shop/git/trees/abc123?recursive=1"
+
+
 @pytest.mark.parametrize("response,exc", [
     (httpx.Response(401, json={}), GitHubAuthError),
     (httpx.Response(403, json={}), GitHubAuthError),

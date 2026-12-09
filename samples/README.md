@@ -21,8 +21,9 @@ python -m samples.run_demo --json clean    # full report including the execution
 ## 1. When are agents and tools invoked, and by what criteria?
 
 There is one LLM, used in three roles (reviewer, verifier, evaluator), each with its own versioned prompt in
-`app/prompts/`. The LLM has **no tools**: it cannot fetch, run or post anything. Every tool call is made by
-graph code in a fixed order. The "how" column of the trace shows which is which.
+`app/prompts/`. In these samples the LLM has **no tools**: every tool call is made by graph code in a fixed
+order. The "how" column of the trace shows which is which. (The optional `GATHER_CONTEXT` step, off by default
+and not used here, lets the LLM choose read-only lookups before reviewing; see the main README.)
 
 | Step | How | Runs when |
 |---|---|---|

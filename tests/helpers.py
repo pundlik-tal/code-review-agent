@@ -72,9 +72,10 @@ class FakeLLM:
     """Scripted StructuredLLM. Each purpose has a queue; the last item repeats.
     Items may be a model, an exception (raised), or a callable(user_message) -> model."""
 
-    def __init__(self, *, review=None, verify=None, evaluate=None, followup=None) -> None:
+    def __init__(self, *, review=None, verify=None, evaluate=None, followup=None, context=None) -> None:
         self.script = {"review": list(review or []), "verify": list(verify or []),
-                       "evaluate": list(evaluate or []), "followup": list(followup or [])}
+                       "evaluate": list(evaluate or []), "followup": list(followup or []),
+                       "context": list(context or [])}
         self.calls: list[str] = []
         self.usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         self.retries = 0
@@ -97,7 +98,10 @@ class FakeGitHub:
     """In-memory GitHubClient. Records every call; raises configured errors."""
 
     def __init__(self, *, files: Optional[list[dict[str, Any]]] = None, source: str = SOURCE,
-                 pr: Optional[dict[str, Any]] = None, error: Optional[Exception] = None) -> None:
+                 pr: Optional[dict[str, Any]] = None, error: Optional[Exception] = None,
+                 repo: Optional[dict[str, str]] = None) -> None:
+        self.repo = repo or {}  # other files in the repository, path -> content
+        self.fetched: list[str] = []
         self.files = files if files is not None else [py_file("app/pay.py")]
         self.source = source
         self.pr = pr or {"title": "Fix pricing", "body": "adds VAT", "user": {"login": "dev"},
@@ -126,7 +130,12 @@ class FakeGitHub:
         self._maybe_fail("get_file_content")
         if sha != self.pr["head"]["sha"]:
             raise GitHubNotFound("wrong sha")
-        return self.source
+        self.fetched.append(path)
+        return self.repo.get(path, self.source)
+
+    def list_files(self, ref: PRRef, sha: str) -> list[str]:
+        self._maybe_fail("list_files")
+        return [*(f["filename"] for f in self.files), *self.repo]
 
     def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]:
         self._maybe_fail("compare_commits")

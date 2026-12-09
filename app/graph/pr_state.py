@@ -21,6 +21,7 @@ class PRReviewState(TypedDict, total=False):
     delta_patch: str                         # changes to the file since the last reviewed commit
     still_open: list[dict[str, Any]]         # earlier findings that still apply
     resolved: list[dict[str, Any]]           # earlier findings that no longer apply
+    related_context: str                     # code looked up by gather_context; "" if off or nothing found
     candidate_findings: list[dict[str, Any]] # latest pass, not yet verified
     verified_findings: list[dict[str, Any]]  # accumulated across passes
     findings: list[dict[str, Any]]           # deduplicated + sorted (aggregate_findings)

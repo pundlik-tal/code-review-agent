@@ -38,6 +38,9 @@ class SamplePRGitHub:
     def get_file_content(self, ref: PRRef, path: str, sha: str) -> str:
         return self._after[path]
 
+    def list_files(self, ref: PRRef, sha: str) -> list[str]:
+        return list(self._after)
+
     def create_review(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         raise AssertionError("sample PRs must never be published")
 
