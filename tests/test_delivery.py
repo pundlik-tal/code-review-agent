@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -5,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.config import load_settings
+from app.github.client import GitHubError
 from app.main import main as cli_main
 from app.publisher import PublishError, build_review, publish_review
 from app.store import ReviewStore
@@ -117,6 +119,138 @@ def test_job_always_reaches_a_terminal_state_on_unexpected_crash(tmp_path):
     review_id = client.post("/api/reviews", json={"pr_url": PR_URL}).json()["id"]
     row = client.get(f"/api/reviews/{review_id}").json()
     assert row["status"] == "error" and "factory exploded" in row["error"]
+
+
+# ------------------------------------------------------------------ stored reviews
+def reviewing_llm():
+    return FakeLLM(review=[review_pass(pr_finding())], verify=[verification((0, "confirmed"))], evaluate=[evaluation()])
+
+
+class Server:
+    """An app over a shared database, so a test can "restart" it with other settings."""
+
+    def __init__(self, db, gh=None, llm=None, **settings):
+        self.gh, self.llm = gh or FakeGitHub(), llm or reviewing_llm()
+        self.client = TestClient(create_app(make_settings(**settings), store=ReviewStore(db),
+                                            llm_factory=lambda s: self.llm, github_factory=lambda s: self.gh))
+
+    def submit(self, url=PR_URL, **body):
+        return self.client.post("/api/reviews", json={"pr_url": url, **body}).json()
+
+
+@pytest.fixture
+def db(tmp_path):
+    return str(tmp_path / "r.db")
+
+
+@pytest.mark.parametrize("url", [PR_URL, PR_URL + "/files", "https://www.github.com/ACME/Shop/pull/7?tab=1"])
+def test_unchanged_pr_returns_stored_review_without_llm_calls(db, url):
+    server = Server(db)
+    first = server.submit()
+    calls = list(server.llm.calls)
+    again = server.submit(url)
+    assert first["cached"] is False
+    assert again == {"id": first["id"], "status": "completed", "cached": True}
+    assert server.llm.calls == calls
+
+
+def test_title_and_description_edits_reuse_the_stored_review(db):
+    server = Server(db)
+    first = server.submit()
+    server.gh.pr.update(title="Fix pricing (typo)", body="new text")
+    assert server.submit()["id"] == first["id"]
+
+
+@pytest.mark.parametrize("change", [{"head": {"sha": "def456"}}, {"base": {"sha": "base1", "ref": "release"}}])
+def test_changed_code_is_reviewed_again(db, change):
+    server = Server(db)
+    first = server.submit()
+    server.gh.pr.update(change)
+    second = server.submit()
+    assert second["cached"] is False and second["id"] != first["id"]
+
+
+@pytest.mark.parametrize("settings", [{"llm_model": "other-model"}, {"llm_provider": "anthropic"},
+                                      {"confidence_threshold": 0.8}, {"max_review_passes": 3}])
+def test_changed_backend_settings_are_reviewed_again(db, settings):
+    first = Server(db).submit()
+    second = Server(db, **settings).submit()
+    assert second["cached"] is False and second["id"] != first["id"]
+
+
+def test_secrets_and_timeouts_do_not_invalidate_stored_reviews(db):
+    first = Server(db).submit()
+    assert Server(db, llm_api_key="rotated", github_token="new", llm_timeout_s=5).submit()["id"] == first["id"]
+
+
+def test_force_runs_a_fresh_review(db):
+    server = Server(db)
+    first = server.submit()
+    forced = server.submit(force=True)
+    assert forced["cached"] is False and forced["id"] != first["id"]
+    assert server.submit()["id"] == forced["id"]               # the newest result is the one reused
+    assert server.client.get("/api/pulls").json()[0]["review_count"] == 2
+
+
+def test_failed_review_is_not_reused(db):
+    failed = Server(db, llm=FakeLLM(review=[RuntimeError("llm down")])).submit()
+    server = Server(db)
+    second = server.submit()
+    assert second["cached"] is False and second["id"] != failed["id"]
+    assert server.client.get("/api/pulls").json()[0]["review_count"] == 1
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_submit_joins_a_review_that_is_still_running(db, force):
+    server = Server(db)
+    done = server.submit()
+    with sqlite3.connect(db) as conn:  # put the job back in flight
+        conn.execute("UPDATE reviews SET status='running' WHERE id=?", (done["id"],))
+    assert server.submit(force=force) == {"id": done["id"], "status": "running", "cached": False}
+
+
+def test_github_failure_during_lookup_never_serves_a_stored_review(db):
+    first = Server(db).submit()
+    server = Server(db, gh=FakeGitHub(error=GitHubError("rate limited")))
+    second = server.submit()
+    assert second["cached"] is False and second["id"] != first["id"]
+    assert "rate limited" in server.client.get(f"/api/reviews/{second['id']}").json()["error"]
+
+
+def test_reviewed_prs_and_run_history(db):
+    server = Server(db)
+    assert server.client.get("/api/pulls").json() == []
+    first = server.submit()
+    server.submit()                                            # stored hit: not counted
+    server.gh.pr["head"] = {"sha": "def4567890"}
+    second = server.submit()
+    other = server.submit("https://github.com/acme/shop/pull/8")
+
+    prs = server.client.get("/api/pulls").json()
+    assert [(p["number"], p["review_count"], p["latest_review_id"]) for p in prs] == [
+        (8, 1, other["id"]), (7, 2, second["id"])]
+    assert (prs[1]["title"], prs[1]["verdict"], prs[1]["finding_count"], prs[1]["llm_model"]) == (
+        "Fix pricing", "changes_requested", 1, "test-model")
+
+    runs = server.client.get("/api/pulls/ACME/shop/7/reviews").json()
+    assert [(r["run"], r["id"], r["head_sha"]) for r in runs] == [
+        (2, second["id"], "def4567"), (1, first["id"], "abc123")]
+
+
+def test_old_database_is_migrated_listed_and_not_reused(db):
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE reviews (id TEXT PRIMARY KEY, pr_url TEXT NOT NULL, status TEXT NOT NULL, "
+                     "report_json TEXT, error TEXT, published_url TEXT, "
+                     "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        conn.execute("INSERT INTO reviews VALUES ('old', ?, 'completed', ?, NULL, NULL, ?, ?)",
+                     (PR_URL, json.dumps(completed_report(pr_finding())),
+                      "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"))
+    server = Server(db)
+    [pr] = server.client.get("/api/pulls").json()
+    assert (pr["latest_review_id"], pr["review_count"], pr["llm_model"]) == ("old", 1, None)
+    assert server.client.get("/api/pulls/acme/shop/7/reviews").json()[0]["head_sha"] == "abc123"
+    assert server.submit()["cached"] is False
+    ReviewStore(db)                                            # migrating twice is harmless
 
 
 # ------------------------------------------------------------------ CLI

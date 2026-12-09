@@ -66,10 +66,45 @@ python -m app.main --pr-url ... --publish     # also post the review to the PR (
 pytest                                        # unit tests: no network, no API keys needed
 ```
 
-API: `POST /api/reviews {"pr_url": ...}` → `202 {id}`; `GET /api/reviews/{id}` → status + report;
-`POST /api/reviews/{id}/publish` → posts the review (once). Jobs are stored in SQLite
+API: `POST /api/reviews {"pr_url": ..., "force": false}` → `202 {id, status, cached}`;
+`GET /api/reviews/{id}` → status + report; `POST /api/reviews/{id}/publish` → posts the review (once);
+`GET /api/pulls` → reviewed PRs with their review counts;
+`GET /api/pulls/{owner}/{repo}/{number}/reviews` → every completed review of one PR. Jobs are stored in SQLite
 (`REVIEW_DB_PATH`, default `reviews.db`); jobs still running at restart are marked `error: interrupted`.
 The server has no user authentication: bind it to localhost only.
+
+## Stored reviews
+
+The web UI and API don't review the same thing twice. A submit returns the stored result
+(`cached: true`, no LLM call) when a completed review matches all of:
+
+- the PR (owner/repo/number, however the URL is written);
+- its code: head commit SHA and base branch;
+- the backend settings: LLM provider and model, max passes, confidence threshold, file size limit,
+  agent and prompt versions, and the prompt files' contents.
+
+Editing only the PR title or description does not trigger a new review. Failed reviews are never reused.
+"Re-review anyway" (`force: true`) runs a fresh one. If you change review logic in code, bump `AGENT_VERSION`
+in `app/config.py` so older results stop matching. Settings are read at startup, so restart the server after
+editing `.env`.
+
+The **Reviewed PRs** list shows how many times each PR was actually reviewed and opens any past run.
+Reviews saved before this feature are listed but never reused. The CLI always runs a fresh review.
+
+## Follow-up reviews
+
+In the web UI and API, a review of a PR that already has a completed review builds on it:
+
+- Only the changes since the last reviewed commit are reviewed.
+- The report lists **new** findings, earlier ones **still open**, and ones now **resolved**. The verdict counts
+  new and still-open findings.
+- Earlier open findings are never reported again as new.
+- Publishing posts only findings that no earlier publish already posted, including open ones never posted.
+
+If the new commits don't touch the reviewed file, open findings are carried forward without any LLM call.
+The full diff is reviewed instead (still without repeats) when there are no new commits (`force`, or changed
+settings), the branch was rebased or force-pushed, the base branch or reviewed file changed, or GitHub can't
+provide the comparison.
 
 ## Configuration (`.env`)
 
@@ -87,7 +122,7 @@ LLM timeout 60 s, 1 LLM retry, GitHub timeout 20 s.
 ## How it works
 
 ```
-validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → review_changes
+validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → [check_previous] → review_changes
       → verify_findings → evaluate_review → route_decision ─┬→ review_changes (another pass)
                                                             └→ aggregate_findings → finalize_review
 ```
@@ -98,6 +133,7 @@ validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → r
 | `fetch_pr_details` | PR title, body, author, base/head SHA. | no |
 | `fetch_pr_diff` | Changed files; applies the one-`.py`-file rule; fetches the file at the head SHA. | no |
 | `analyze_changes` | Parses hunks (exact new-file line numbers), AST analysis, secret scan on added lines. | no |
+| `check_previous` | Follow-ups only: moves earlier findings to their new lines and decides which are still open or resolved. Skips straight to `aggregate_findings` if nothing new needs review. | yes |
 | `review_changes` | Reviews the diff in the context of the full file across the 7 categories. | yes |
 | `verify_findings` | Drops findings on lines that don't exist, demotes findings on untouched lines to file-level, then a skeptical LLM pass confirms/adjusts/rejects each; low-confidence findings are removed. | yes |
 | `evaluate_review` | Scores completeness, accuracy, false-positive risk; lists gaps. | yes |
@@ -133,6 +169,9 @@ swallowed exception) and 1 clean refactor to measure false positives.
 
 - Python only; one changed `.py` file per PR; files over 60,000 characters are rejected (not truncated).
 - No UI authentication, single GitHub token for all users (GitHub App/OAuth is a later phase).
+- Follow-ups treat a new issue of the same category within 3 lines of a still-open one as a repeat, and can
+  miss a bug that new code causes on a distant, unchanged line. Comments written by people or other tools
+  on GitHub are not considered.
 - LLM findings can be wrong even after verification; the line anchoring and verification reduce, not remove, this.
 - Live LLM and live GitHub calls were not exercised during development (no credentials in the dev
   environment); GitHub behaviour is covered with `httpx.MockTransport` using documented API shapes.
@@ -141,6 +180,6 @@ swallowed exception) and 1 clean refactor to measure false positives.
 ## Layout
 
 `app/graph` (state, workflow, routing) · `app/github` (url parsing, REST client) · `app/tools`
-(diff_parser, context, secret_scan, findings, code_analyzer) · `app/schemas/pr_review.py` ·
+(diff_parser, context, secret_scan, findings, history, code_analyzer) · `app/schemas/pr_review.py` ·
 `app/prompts` (versioned `.txt`) · `app/llm.py`, `app/providers.py` · `app/report.py` · `app/publisher.py` ·
-`app/store.py` (SQLite) · `samples/` (demo PRs, see samples/README.md) · `app/api.py` + `app/static/index.html` · `app/main.py` (CLI) · `evals/`.
+`app/store.py` (SQLite) · `app/fingerprint.py` · `samples/` (demo PRs, see samples/README.md) · `app/api.py` + `app/static/index.html` · `app/main.py` (CLI) · `evals/`.
