@@ -276,6 +276,32 @@ def test_cli_publish_needs_token_and_bad_url_exit_code(monkeypatch, capsys):
     assert "could not be completed" in capsys.readouterr().out
 
 
+def run_ci(monkeypatch, db, gh, llm):
+    monkeypatch.setattr("app.main.load_settings", lambda: make_settings(review_db_path=db))
+    monkeypatch.setattr("app.main.HttpGitHubClient", lambda *a, **k: gh)
+    monkeypatch.setattr("app.main.LangChainStructuredLLM", lambda s: llm)
+    return cli_main(["--pr-url", PR_URL, "--ci", "--publish"])
+
+
+def test_ci_does_not_repost_findings_on_the_next_run(monkeypatch, capsys, db):
+    gh = FakeGitHub()
+    assert run_ci(monkeypatch, db, gh, reviewing_llm()) == 0 and len(gh.reviews) == 1
+    assert run_ci(monkeypatch, db, gh, reviewing_llm()) == 0 and len(gh.reviews) == 1
+    assert "Nothing new to post" in capsys.readouterr().err
+
+
+def test_ci_succeeds_without_posting_when_there_are_no_findings(monkeypatch, db):
+    gh = FakeGitHub()
+    llm = FakeLLM(review=[review_pass()], evaluate=[evaluation()])
+    assert run_ci(monkeypatch, db, gh, llm) == 0 and gh.reviews == []
+
+
+def test_ci_does_not_fail_on_an_unsupported_pr(monkeypatch, capsys, db):
+    gh = FakeGitHub(files=[])
+    assert run_ci(monkeypatch, db, gh, FakeLLM()) == 0 and gh.reviews == []
+    assert "invalid_input" in capsys.readouterr().out
+
+
 def test_settings_read_github_token_and_db_path():
     s = load_settings({"OPENAI_API_KEY": "k", "GITHUB_TOKEN": " tok ", "REVIEW_DB_PATH": "x.db"})
     assert (s.github_token, s.review_db_path) == ("tok", "x.db")

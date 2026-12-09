@@ -1,0 +1,75 @@
+name: AI PR review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# One review per PR at a time. Not cancelled mid-run, so posted comments are always recorded.
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    # Forks and Dependabot get no secrets and a read-only token, so the review cannot run there.
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'google' }}
+      LLM_MODEL: ${{ vars.LLM_MODEL }}
+      REVIEW_DB_PATH: .review-state/reviews.db
+    steps:
+      # Run the agent from the base branch, so a PR cannot change the code that holds the API key.
+      # The PR's own changes are read through the GitHub API.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install "$(python -c 'import os; from app.providers import resolve_provider; print(resolve_provider(os.environ["LLM_PROVIDER"]).pip_package)')"
+
+      # Earlier reviews of this PR, so a new push only reports what is new.
+      - name: Restore review history
+        uses: actions/cache/restore@v4
+        with:
+          path: .review-state
+          key: pr-review-${{ github.event.pull_request.number }}-${{ github.run_id }}
+          restore-keys: pr-review-${{ github.event.pull_request.number }}-
+
+      - name: Review and comment on the PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LANGSMITH_TRACING: ${{ vars.LANGSMITH_TRACING || 'false' }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+        run: |
+          mkdir -p .review-state
+          python -m app.main --pr-url "$PR_URL" --ci --publish
+
+      - name: Save review history
+        if: always() && hashFiles('.review-state/reviews.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .review-state
+          key: pr-review-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}

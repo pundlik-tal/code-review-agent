@@ -73,6 +73,25 @@ API: `POST /api/reviews {"pr_url": ..., "force": false}` → `202 {id, status, c
 (`REVIEW_DB_PATH`, default `reviews.db`); jobs still running at restart are marked `error: interrupted`.
 The server has no user authentication: bind it to localhost only.
 
+## GitHub Action
+
+`.github/workflows/pr-review.yml` reviews a pull request when it is opened, pushed to, reopened or marked ready,
+and posts the findings as a review comment.
+
+Setup, under the repo's *Settings → Secrets and variables → Actions*:
+
+- Secret: the key for your provider, e.g. `GOOGLE_API_KEY`.
+- Variables (optional): `LLM_PROVIDER` (default `google`), `LLM_MODEL`, `LANGSMITH_TRACING` (default `false`;
+  also needs the `LANGSMITH_API_KEY` secret).
+
+`GITHUB_TOKEN` is provided by Actions; no personal token is needed.
+
+- The agent code is taken from the PR's **base branch**, so changes to the agent apply after they are merged.
+- Each push is a follow-up review: findings already posted are not posted again. The history is kept in the
+  Actions cache; if it expires (7 days unused), the next run is a full review and can repeat comments.
+- PRs the agent can't review (no `.py` file, or several) pass without a comment; the reason is in the job log.
+- Drafts, forks and Dependabot PRs are skipped.
+
 ## Stored reviews
 
 The web UI and API don't review the same thing twice. A submit returns the stored result
@@ -119,13 +138,125 @@ provide the comparison.
 Fixed in `app/config.py`: max 2 review passes, confidence threshold 0.6, reviewed file ≤ 60,000 characters,
 LLM timeout 60 s, 1 LLM retry, GitHub timeout 20 s.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    user([User])
+
+    subgraph local["Local machine"]
+        ui["Web UI<br/>app/static/index.html"]
+        api["FastAPI backend<br/>app/api.py"]
+        cli["CLI<br/>app/main.py"]
+        graph_["LangGraph workflow<br/>app/graph"]
+        tools["Deterministic tools<br/>app/tools"]
+        pub["Publisher<br/>app/publisher.py"]
+        db[("SQLite<br/>app/store.py")]
+        ghc["GitHub client<br/>app/github"]
+        llm["LLM adapter<br/>app/llm.py, app/providers.py"]
+    end
+
+    github[["GitHub REST API"]]
+    provider[["LLM provider"]]
+    smith[["LangSmith, optional"]]
+
+    user --> ui
+    user --> cli
+    ui -->|HTTP| api
+    api -->|background job| graph_
+    api <-->|jobs, reports, cache| db
+    api -->|publish on request| pub
+    cli --> graph_
+    cli -->|"--publish"| pub
+    graph_ --> tools
+    graph_ --> ghc
+    graph_ --> llm
+    pub --> ghc
+    ghc <--> github
+    llm <--> provider
+    graph_ -.->|traces| smith
+```
+
+## Request sequence (web UI)
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant UI as Web UI
+    participant API as FastAPI
+    participant DB as SQLite
+    participant W as Workflow
+    participant GH as GitHub
+    participant L as LLM
+
+    U->>UI: Paste PR URL
+    UI->>API: POST /api/reviews
+    API->>GH: Get current head SHA and base branch
+    API->>DB: Look for a reusable review
+    alt Stored result matches, or same review already running
+        DB-->>API: Existing job
+        API-->>UI: 202 with existing id
+    else No match
+        API->>DB: Create job (running)
+        API-->>UI: 202 with new id
+        API->>W: Run in background
+        W->>DB: Load previous review (baseline)
+        W->>GH: PR details, changed files, file source
+        opt Follow-up with new commits
+            W->>GH: Compare last reviewed commit to head
+        end
+        opt Follow-up with earlier findings and changed code
+            W->>L: Which earlier findings are resolved?
+        end
+        loop Up to 2 passes, skipped if nothing new
+            W->>L: Review changes
+            opt Candidate findings exist
+                W->>L: Verify findings
+            end
+            W->>L: Evaluate review
+        end
+        W->>DB: Save report
+    end
+
+    loop Until the job finishes
+        UI->>API: GET /api/reviews/{id}
+        API->>DB: Read job
+        API-->>UI: Status and report
+    end
+    UI-->>U: Show findings
+
+    opt User clicks Publish to GitHub
+        UI->>API: POST /api/reviews/{id}/publish
+        API->>DB: Get findings already posted
+        API->>GH: Create one review (event=COMMENT)
+        API->>DB: Mark as published
+        API-->>UI: Review URL
+    end
+```
+
 ## How it works
 
+```mermaid
+flowchart TD
+    start([PR URL]) --> validate[validate_pr_url]
+    validate --> details[fetch_pr_details]
+    details --> diff[fetch_pr_diff]
+    diff --> analyze[analyze_changes]
+    analyze -->|first review| review[review_changes]
+    analyze -->|follow-up| previous[check_previous]
+    previous -->|new changes| review
+    previous -->|nothing new| aggregate[aggregate_findings]
+    review --> verify[verify_findings]
+    verify --> evaluate[evaluate_review]
+    evaluate --> route{route_decision}
+    route -->|another pass| review
+    route -->|done| aggregate
+    aggregate --> finalize[finalize_review]
+    finalize --> done([Report])
 ```
-validate_pr_url → fetch_pr_details → fetch_pr_diff → analyze_changes → [check_previous] → review_changes
-      → verify_findings → evaluate_review → route_decision ─┬→ review_changes (another pass)
-                                                            └→ aggregate_findings → finalize_review
-```
+
+Not drawn: if any step fails or the input is invalid, the workflow jumps straight to `finalize_review`,
+which reports the error.
 
 | Node | What it does | LLM? |
 |---|---|---|
