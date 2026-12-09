@@ -9,7 +9,5 @@ class UnknownProduct(Exception):
 
 
 def find_product(sku):
-    """Return the product for a SKU. Raises UnknownProduct if there is none."""
-    if sku not in PRODUCTS:
-        raise UnknownProduct(sku)
-    return PRODUCTS[sku]
+    """Return the product for a SKU, or None if there is none."""
+    return PRODUCTS.get(sku)
