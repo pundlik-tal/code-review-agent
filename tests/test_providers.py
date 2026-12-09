@@ -5,9 +5,21 @@ import pytest
 from app.config import ConfigError, load_settings
 from app.llm import LangChainStructuredLLM
 from app.providers import PROVIDERS, build_chat_model, resolve_provider
-from app.schemas.review import ReviewResult
-from tests.helpers import finding, make_settings, review
-from tests.test_workflow import FakeChat
+from langchain_core.runnables import RunnableLambda
+from app.schemas.pr_review import ReviewPass
+from tests.helpers import make_settings, pr_finding, review_pass
+
+
+class FakeChat:
+    """Stands in for a chat model: with_structured_output(...) returns a runnable."""
+    def __init__(self, fn):
+        self.fn, self.calls = fn, 0
+
+    def with_structured_output(self, schema, **kw):
+        def call(_messages):
+            self.calls += 1
+            return self.fn()
+        return RunnableLambda(call)
 
 
 @pytest.mark.parametrize("alias,canonical", [("ChatGPT", "openai"), ("claude", "anthropic"),
@@ -59,7 +71,7 @@ def test_every_provider_builds_a_chat_model_without_network(name):
     pytest.importorskip(spec.module)
     model = build_chat_model(name, spec.default_model, "fake-key" if spec.key_env else None, 30)
     assert type(model).__name__ == spec.class_name
-    model.with_structured_output(ReviewResult, include_raw=True, **spec.structured_kwargs)
+    model.with_structured_output(ReviewPass, include_raw=True, **spec.structured_kwargs)
 
 
 def test_missing_provider_package_gives_install_hint(monkeypatch):
@@ -85,9 +97,9 @@ def test_client_passes_provider_specific_structured_output_kwargs(name, expected
             seen.update(kw)
             return super().with_structured_output(schema, **kw)
 
-    chat = Chat(lambda: {"raw": None, "parsed": review(finding("F1")), "parsing_error": None})
+    chat = Chat(lambda: {"raw": None, "parsed": review_pass(pr_finding()), "parsing_error": None})
     llm = LangChainStructuredLLM(make_settings(llm_provider=name), chat_model=chat)
-    llm.invoke(purpose="review", schema=ReviewResult, system_prompt="s", user_message="u")
+    llm.invoke(purpose="review", schema=ReviewPass, system_prompt="s", user_message="u")
     assert seen == {"include_raw": True, **expected}
 
 
