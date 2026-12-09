@@ -376,24 +376,3 @@ Google's free tier allows ~15 requests/minute, so use `--pause 30` there.
 `app/graph` (state, workflow, routing, scoring) · `app/agents` (reviewer, fix generator, evaluator) ·
 `app/tools` (analyzer, validator + `_sandbox_runner.py`, comparator) · `app/prompts` (versioned `.txt`) ·
 `app/schemas/review.py` · `app/llm.py` (structured output, retries, tokens) · `app/report.py` · `app/samples.py`.
-
-## PR review assistant
-
-Reviews a GitHub pull request using the `gh` CLI (install and run `gh auth login` first). Uses the same
-LLM provider settings as above.
-
-```bash
-python -m app.pr_main --pr owner/repo#123          # dry run: prints the review, writes nothing
-python -m app.pr_main --pr https://github.com/owner/repo/pull/123 --json
-python -m app.pr_main --pr owner/repo#123 --post   # submits it to GitHub
-```
-
-- Comments are checked against the real diff: a comment whose `path:line` is not a changed/context line
-  in the PR is moved into the review body instead of being posted inline.
-- `--post` always submits a `COMMENT` review. The assistant never approves or requests changes on GitHub;
-  its verdict appears in the review text. The verdict is raised to "changes requested" if any comment is
-  critical/high, regardless of what the model said.
-- PR title, description and code are treated as untrusted input in the prompt (prompt-injection guard).
-- Binary files, deleted files and anything over a 60k-character diff budget are skipped and listed as "not reviewed".
-
-The single-file review/fix loop (`python -m app.main`) is unchanged.
