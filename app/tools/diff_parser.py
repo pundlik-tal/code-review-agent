@@ -69,19 +69,34 @@ def parse_diff(diff: str) -> list[FileDiff]:
     return files
 
 
-def render_for_review(files: list[FileDiff], budget_chars: int = 60_000) -> tuple[str, list[str]]:
-    """Annotated diff within a size budget. Returns (text, paths that were skipped)."""
-    parts: list[str] = []
+def render_chunks(files: list[FileDiff], budget_chars: int = 40_000,
+                  max_chunks: int = 8) -> tuple[list[str], list[str]]:
+    """Annotated diff split into batches of whole files, each within the budget.
+
+    Returns (chunks, skipped paths). Skipped: binary/deleted files, a single file larger
+    than the budget, and files beyond `max_chunks` batches.
+    """
+    chunks: list[tuple[str, list[str]]] = []  # (text, paths)
     skipped: list[str] = []
+    texts: list[str] = []
+    paths: list[str] = []
     used = 0
     for f in files:
         if f.binary or f.status == "deleted" or not f.commentable:
             skipped.append(f.path)
             continue
         block = f"### FILE: {f.path} ({f.status})\n{f.annotated()}\n"
-        if used + len(block) > budget_chars:
+        if len(block) > budget_chars:
             skipped.append(f.path)
             continue
-        parts.append(block)
+        if texts and used + len(block) > budget_chars:
+            chunks.append(("\n".join(texts), paths))
+            texts, paths, used = [], [], 0
+        texts.append(block)
+        paths.append(f.path)
         used += len(block)
-    return "\n".join(parts), skipped
+    if texts:
+        chunks.append(("\n".join(texts), paths))
+    for _, dropped in chunks[max_chunks:]:
+        skipped += dropped
+    return [text for text, _ in chunks[:max_chunks]], skipped

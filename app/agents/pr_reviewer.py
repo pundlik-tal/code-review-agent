@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from app.llm import StructuredLLM, load_prompt
 from app.schemas.pr_review import PRComment, PRReview
 from app.schemas.review import SEVERITY_ORDER
-from app.tools.diff_parser import FileDiff, parse_diff, render_for_review
+from app.tools.diff_parser import FileDiff, parse_diff, render_chunks
 from app.tools.github_pr import PullRequest
 
 MAX_COMMENTS = 25
@@ -28,18 +28,27 @@ def _trim(text: str) -> str:
 
 def run_pr_review(llm: StructuredLLM, pr: PullRequest) -> PRReviewOutcome:
     files = parse_diff(pr.diff)
-    diff_text, skipped = render_for_review(files)
-    if not diff_text:
+    chunks, skipped = render_chunks(files)
+    if not chunks:
         return PRReviewOutcome(summary="No reviewable changes in this PR.", verdict="comment",
                                not_reviewed=skipped)
-    message = "\n\n".join([
+    header = "\n\n".join([
         f"## PR TITLE\n{_trim(pr.title)}",
         f"## PR DESCRIPTION\n{_trim(pr.body) or '(none)'}",
         f"## NOT REVIEWED\n{', '.join(skipped) or '(none)'}",
-        f"## DIFF\n{diff_text}",
     ])
-    result: PRReview = llm.invoke(purpose="pr_review", schema=PRReview,
-                                  system_prompt=load_prompt("pr_reviewer"), user_message=message)
+    prompt = load_prompt("pr_reviewer")
+    results: list[PRReview] = []
+    for i, chunk in enumerate(chunks, 1):
+        note = f"(batch {i} of {len(chunks)}: other files are reviewed separately)\n" if len(chunks) > 1 else ""
+        results.append(llm.invoke(purpose="pr_review", schema=PRReview, system_prompt=prompt,
+                                  user_message=f"{header}\n\n## DIFF\n{note}{chunk}"))
+    verdicts = {r.verdict for r in results}
+    result = PRReview(
+        summary=" ".join(r.summary for r in results),
+        verdict="request_changes" if "request_changes" in verdicts
+        else ("comment" if "comment" in verdicts else "approve"),
+        comments=[c for r in results for c in r.comments])
     return _check(result, {f.path: f for f in files}, skipped)
 
 
