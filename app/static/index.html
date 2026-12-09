@@ -121,6 +121,8 @@
   .copy { padding:2px 10px; font-size:12px; }
   .empty { text-align:center; padding:28px 12px; }
   .empty .big { font-size:34px; }
+  .resolved { margin:12px 0 0; padding-left:20px; }
+  .resolved li { margin-top:4px; }
 
   /* ---------- stored result / history ---------- */
   .stored { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap;
@@ -334,6 +336,25 @@ function banner(row, note) {
     <div class="meta">${esc(when(row.created_at))} · ${model}</div></div></div>`;
 }
 
+function followUpNote(info) {
+  if (!info) return "";
+  const since = esc((info.previous_head_sha || "").slice(0, 7) || "the last review");
+  const how = info.scope === "incremental" ? "Only the changes since that commit were reviewed."
+    : `The full diff was reviewed because ${esc(info.fallback_reason)}. Earlier findings are not repeated.`;
+  return `<div class="card stored"><div><strong>Follow-up since ${since}</strong><div class="meta">${how}</div></div></div>`;
+}
+
+function findingCard(f, i) {
+  const loc = f.line ? `${f.file}:${f.line}` : `${f.file} · file-level`;
+  return `<article class="card finding ${f.severity}">
+    <div class="fhead"><span class="sev ${f.severity}">${f.severity.toUpperCase()}</span><h4>${esc(f.title)}</h4></div>
+    <div class="fmeta"><span class="loc">${esc(loc)}</span><span class="chip">${esc(f.category.replace(/_/g, " "))}</span>
+      <span class="conf" title="Model confidence"><span class="bar-conf"><i style="width:${Math.round(f.confidence * 100)}%"></i></span>${Math.round(f.confidence * 100)}%</span></div>
+    <div class="fbody"><p>${esc(f.description)}</p>
+      <div class="fix"><div class="top"><span>Suggested fix</span><button type="button" class="ghost copy" data-i="${i}">Copy</button></div><pre>${esc(f.suggested_fix)}</pre></div></div>
+  </article>`;
+}
+
 function render() {
   const {id, row, note} = current, rep = row.report;
   markActive();
@@ -343,38 +364,46 @@ function render() {
            row.error || (rep && rep.error) || row.status);
     return;
   }
-  const s = rep.summary, sev = s.by_severity;
+  const s = rep.summary, followUp = rep.follow_up;
+  const stillOpen = rep.still_open || [], resolved = rep.resolved || [];
+  const open = [...rep.findings, ...stillOpen];
+  const sev = Object.fromEntries(SEVS.map(k => [k, open.filter(f => f.severity === k).length]));
+  const counts = followUp ? `${rep.findings.length} new · ${stillOpen.length} still open · ${resolved.length} resolved`
+    : plural(open.length, "finding");
   const [vcls, vtxt] = s.changes_requested ? ["changes", `Changes requested: ${s.changes_requested}`]
                      : rep.verdict === "no_issues" ? ["clean", "No issues found"] : ["comment", "Comments only"];
   const prUrl = rep.pr.ref ? `https://github.com/${rep.pr.ref.owner}/${rep.pr.ref.repo}/pull/${rep.pr.ref.number}` : "";
-  let html = banner(row, note) + `<div class="card">
+  let html = banner(row, note) + followUpNote(followUp) + `<div class="card">
     <div class="verdict"><span class="vchip ${vcls}">${esc(vtxt)}</span>
-      <span class="meta">${s.total} finding${s.total === 1 ? "" : "s"} · ${rep.metrics.passes} review pass${rep.metrics.passes === 1 ? "" : "es"}</span></div>
+      <span class="meta">${counts} · ${rep.metrics.passes} review pass${rep.metrics.passes === 1 ? "" : "es"}</span></div>
     <div class="prtitle">${esc(rep.pr.title)}</div>
     <div class="meta">${prUrl ? `<a href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">${esc(rep.pr.ref.owner)}/${esc(rep.pr.ref.repo)}#${rep.pr.ref.number}</a> · ` : ""}by <b>${esc(rep.pr.author || "unknown")}</b> · file <span class="loc">${esc(rep.reviewed_file)}</span></div>
     <div class="stats">${SEVS.map(k => `<button type="button" class="stat ${k}" data-sev="${k}" aria-pressed="${filter === k}" ${sev[k] ? "" : "disabled"}><div class="n">${sev[k]}</div><div class="l">${k}</div></button>`).join("")}</div>
     ${rep.review_summary ? `<p class="summary">${esc(rep.review_summary)}</p>` : ""}
     ${rep.skipped_files.length ? `<div class="meta" style="margin-top:10px">Not reviewed: ${rep.skipped_files.map(esc).join(", ")}</div>` : ""}
-    ${rep.findings.length ? `<div class="actions"><button type="button" class="ghost" id="pub">Publish to GitHub</button>
-      <span class="meta" id="pubmsg">Posts these findings as a review comment on the PR. Nothing is posted until you click.</span></div>` : ""}
+    ${open.length ? `<div class="actions"><button type="button" class="ghost" id="pub">Publish to GitHub</button>
+      <span class="meta" id="pubmsg">Posts the open findings that aren't on the PR yet as a review comment. Nothing is posted until you click.</span></div>` : ""}
   </div>`;
 
-  const shown = rep.findings.filter(f => !filter || f.severity === filter);
-  if (!rep.findings.length) {
-    html += `<div class="card empty"><div class="big">✅</div><strong>No issues found in ${esc(rep.reviewed_file)}</strong>
+  const matches = (f) => !filter || f.severity === filter;
+  const shown = [];  // every card on screen, so the copy buttons can find their finding
+  const section = (title, findings, hint) => {
+    const cards = findings.filter(matches).map(f => findingCard(f, shown.push(f) - 1)).join("");
+    return `<div class="section-title"><h3>${title}</h3><span class="meta">${hint}</span></div>${cards}`;
+  };
+  const hint = filter ? `Showing ${filter} only · click the count again to clear` : "Click a severity count to filter";
+  if (!open.length) {
+    html += `<div class="card empty"><div class="big">✅</div><strong>No open issues in ${esc(rep.reviewed_file)}</strong>
       <div class="meta">The agent found nothing worth flagging. That is not a guarantee; it is one automated pass.</div></div>`;
+  } else if (!followUp) {
+    html += section("Findings", rep.findings, hint);
   } else {
-    html += `<div class="section-title"><h3>Findings</h3><span class="meta">${filter ? `Showing ${shown.length} ${filter} · click the count again to clear` : "Click a severity count to filter"}</span></div>`;
-    shown.forEach((f, i) => {
-      const loc = f.line ? `${f.file}:${f.line}` : `${f.file} · file-level`;
-      html += `<article class="card finding ${f.severity}">
-        <div class="fhead"><span class="sev ${f.severity}">${f.severity.toUpperCase()}</span><h4>${esc(f.title)}</h4></div>
-        <div class="fmeta"><span class="loc">${esc(loc)}</span><span class="chip">${esc(f.category.replace(/_/g, " "))}</span>
-          <span class="conf" title="Model confidence"><span class="bar-conf"><i style="width:${Math.round(f.confidence * 100)}%"></i></span>${Math.round(f.confidence * 100)}%</span></div>
-        <div class="fbody"><p>${esc(f.description)}</p>
-          <div class="fix"><div class="top"><span>Suggested fix</span><button type="button" class="ghost copy" data-i="${i}">Copy</button></div><pre>${esc(f.suggested_fix)}</pre></div></div>
-      </article>`;
-    });
+    html += section("New", rep.findings, rep.findings.length ? hint : "No new findings");
+    if (stillOpen.length) html += section("Still open", stillOpen, "Reported by an earlier review");
+  }
+  if (resolved.length) {
+    html += `<div class="section-title"><h3>Resolved</h3><span class="meta">Fixed since an earlier review</span></div>
+      <ul class="resolved">${resolved.map(f => `<li><s>${esc(f.title)}</s> <span class="meta">${esc(f.severity)}</span></li>`).join("")}</ul>`;
   }
   $("out").innerHTML = html;
 

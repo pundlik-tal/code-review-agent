@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.github.url import InvalidPRUrl, parse_pr_url
+from app.tools.history import open_findings, reported_in
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY, pr_url TEXT NOT NULL, status TEXT NOT NULL,
@@ -33,7 +34,7 @@ def _summary(row: sqlite3.Row) -> dict[str, Any]:
     """The fields of a completed review that the history lists show."""
     report = json.loads(row["report_json"] or "{}")
     return {"title": (report.get("pr") or {}).get("title"), "verdict": report.get("verdict"),
-            "finding_count": len(report.get("findings") or []),
+            "finding_count": len(report.get("findings") or []) + len(report.get("still_open") or []),
             "llm_provider": row["llm_provider"], "llm_model": row["llm_model"]}
 
 
@@ -142,6 +143,29 @@ class ReviewStore:
                  "head_sha": (row["head_sha"] or "")[:7], **_summary(row)}
                 for n, row in enumerate(rows, start=1)]
         return runs[::-1]
+
+    def baseline(self, pr_key: str) -> Optional[dict[str, Any]]:
+        """What a follow-up review builds on: the last completed review of the PR and every
+        finding still open across its history. None if the PR has no completed review."""
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM reviews WHERE status='completed' AND pr_key=? ORDER BY created_at, rowid",
+                (pr_key,)).fetchall()
+        if not rows:
+            return None
+        history = [(row["id"], json.loads(row["report_json"] or "{}"), bool(row["published_url"]))
+                   for row in rows]
+        return {"review_id": rows[-1]["id"], "head_sha": rows[-1]["head_sha"], "base_ref": rows[-1]["base_ref"],
+                "reviewed_file": history[-1][1].get("reviewed_file"), "findings": open_findings(history)}
+
+    def published_finding_ids(self, pr_key: str) -> set[str]:
+        """Ids of every finding already posted to the PR by any review."""
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT id, report_json FROM reviews WHERE pr_key=? AND published_url IS NOT NULL",
+                (pr_key,)).fetchall()
+        return {f["id"] for row in rows
+                for f in reported_in(row["id"], json.loads(row["report_json"] or "{}"))}
 
     def get(self, review_id: str) -> Optional[dict[str, Any]]:
         with closing(self._conn()) as conn:

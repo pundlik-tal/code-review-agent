@@ -13,8 +13,8 @@ from app.providers import resolve_provider
 logger = logging.getLogger(__name__)
 
 AGENT_NAME = "pr-review-agent"
-AGENT_VERSION = "2.0.0"
-PROMPT_VERSION = "2.0.0"  # must match the `# version:` header in every prompt file
+AGENT_VERSION = "2.1.0"
+PROMPT_VERSION = "2.1.0"  # must match the `# version:` header in every prompt file
 
 MAX_REVIEW_PASSES = 2
 CONFIDENCE_THRESHOLD = 0.6

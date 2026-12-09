@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from functools import wraps
 from typing import Any, Callable, Optional
 
@@ -20,17 +21,22 @@ from app.graph.pr_routing import (
 from app.graph.pr_state import PRReviewState, initial_state
 from app.llm import LLMError, StructuredLLM, load_prompt
 from app.report import build_final_response
-from app.schemas.pr_review import PRFinding, ReviewEvaluation, ReviewPass, VerificationResult
+from app.schemas.pr_review import (
+    FollowUpResult, PRFinding, ReviewEvaluation, ReviewPass, VerificationResult,
+)
 from app.tools.code_analyzer import analyze_source
 from app.tools.context import ReviewInputError, select_review_file
-from app.tools.diff_parser import parse_patch, render_numbered, render_source
-from app.tools.findings import anchor_finding, dedupe, sort_findings
+from app.tools.diff_parser import changed_lines, map_line, parse_patch, render_numbered, render_source
+from app.tools.findings import LINE_WINDOW, anchor_finding, dedupe, sort_findings
+from app.tools.history import already_reported
 from app.tools.secret_scan import scan_added_lines
 
 logger = logging.getLogger(__name__)
 
 STEPS_PER_PASS = 3  # review_changes, verify_findings, evaluate_review (+ route_decision)
 MAX_BODY_CHARS = 2000
+MAX_COMPARE_FILES = 300  # GitHub's compare endpoint lists no more than this
+CHECK_PREVIOUS = "check_previous"
 
 
 def recursion_limit(max_passes: int) -> int:
@@ -41,7 +47,7 @@ def recursion_limit(max_passes: int) -> int:
 # How each node does its work. Used only for the execution trace shown in reports and demos.
 NODE_KIND = {
     "validate_pr_url": "code", "fetch_pr_details": "tool:github", "fetch_pr_diff": "tool:github",
-    "analyze_changes": "code", "review_changes": "llm", "verify_findings": "code+llm",
+    "analyze_changes": "code", "check_previous": "code+llm", "review_changes": "llm", "verify_findings": "code+llm",
     "evaluate_review": "llm", "route_decision": "code", "aggregate_findings": "code", "finalize_review": "code",
 }
 
@@ -81,13 +87,28 @@ def _fail(status: str, exc: Exception) -> dict[str, Any]:
 
 def _diff_payload(state: PRReviewState) -> str:
     meta = state["pr_meta"]
-    return "\n\n".join([
+    parts = [
         f"<pr_title>{meta.get('title', '')}</pr_title>",
         f"<pr_description>{(meta.get('body') or '')[:MAX_BODY_CHARS]}</pr_description>",
         f"FILE: {state['target_file']}",
         f"<diff>\n{render_numbered(parse_patch(state['patch']))}\n</diff>",
         f"<source>\n{render_source(state['source'])}\n</source>",
-    ])
+    ]
+    if state.get("delta_patch"):
+        parts.append(f"<new_changes>\n{render_numbered(parse_patch(state['delta_patch']))}\n</new_changes>")
+    return "\n\n".join(parts)
+
+
+def _new_lines(state: PRReviewState) -> set[int]:
+    """Lines changed since the last review. Added lines must also be added by the PR itself, so
+    that merging the base branch into it does not count as new work."""
+    delta = parse_patch(state["delta_patch"])
+    merged_in = delta.added_lines - parse_patch(state["patch"]).added_lines
+    return changed_lines(delta) - merged_in
+
+
+def _brief(findings: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
+    return [{k: f.get(k) for k in keys} for f in findings]
 
 
 def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
@@ -120,6 +141,37 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
         return {"pr_meta": meta, "tool_log": _log(state, "github.get_pr", "fetch_pr_details", started),
                 "status": "details_fetched", "_detail": f"PR '{meta['title']}' @ {meta['head_sha'][:7]}"}
 
+    def _follow_up_scope(state: PRReviewState, path: str) -> dict[str, Any]:
+        """Review only what changed since the last review, or say why that is not possible."""
+        previous, meta = state["previous"], state["pr_meta"]
+
+        def full(reason: str) -> dict[str, Any]:
+            return {"scope": "full", "fallback_reason": reason, "delta_patch": ""}
+
+        if previous.get("base_ref") and previous["base_ref"] != meta["base_ref"]:
+            return full("the base branch changed")
+        if not previous.get("head_sha"):
+            return full("the last reviewed commit is unknown")
+        if previous["head_sha"] == meta["head_sha"]:
+            return full("there are no new commits since the last review")
+        if previous.get("reviewed_file") != path:
+            return full("the reviewed file changed")
+        try:
+            compare = github.compare_commits(_ref(state), previous["head_sha"], meta["head_sha"])
+        except GitHubError as exc:
+            logger.warning("could not compare with the last reviewed commit: %s", exc)
+            return full("the changes since the last review could not be fetched")
+        if compare.get("status") != "ahead":
+            return full("the branch history was rewritten since the last review")
+        files = compare.get("files") or []
+        entry = next((f for f in files if f.get("filename") == path), None)
+        if entry is None and len(files) >= MAX_COMPARE_FILES:
+            return full("too many files changed to compare")
+        if entry is not None and not entry.get("patch"):
+            return full("GitHub returned no diff for the file")
+        return {"scope": "incremental", "fallback_reason": None,
+                "delta_patch": entry["patch"] if entry else ""}
+
     def fetch_pr_diff(state: PRReviewState) -> dict[str, Any]:
         started = time.perf_counter()
         try:
@@ -134,10 +186,15 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
             return _fail("invalid_input", ReviewInputError(
                 f"{chosen['filename']} is {len(source):,} characters; the MVP limit is "
                 f"{settings.max_file_chars:,}."))
+        detail = f"{len(files)} changed file(s); reviewing {chosen['filename']}, skipping {len(skipped)}"
+        follow_up: dict[str, Any] = {}
+        if state.get("previous"):
+            follow_up = _follow_up_scope(state, chosen["filename"])
+            reason = follow_up["fallback_reason"]
+            detail += f"; follow-up, {follow_up['scope']} diff" + (f" ({reason})" if reason else "")
         return {"target_file": chosen["filename"], "skipped_files": skipped, "source": source,
                 "patch": chosen["patch"], "tool_log": _log(state, "github.list_pr_files", "fetch_pr_diff", started),
-                "status": "diff_fetched",
-                "_detail": f"{len(files)} changed file(s); reviewing {chosen['filename']}, skipping {len(skipped)}"}
+                "status": "diff_fetched", "_detail": detail, **follow_up}
 
     def analyze_changes(state: PRReviewState) -> dict[str, Any]:
         started = time.perf_counter()
@@ -159,13 +216,74 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
                 "_detail": f"{len(parsed.hunks)} hunk(s), {len(analysis['security_flags'])} dangerous call(s), "
                            f"{len(seeded)} deterministic finding(s) seeded"}
 
+    def check_previous(state: PRReviewState) -> dict[str, Any]:
+        """Decide which earlier findings still apply, and whether there is anything new to review."""
+        previous, path, meta = state["previous"], state["target_file"], state["pr_meta"]
+        incremental = state["scope"] == "incremental"
+        visible = parse_patch(state["patch"]).visible_lines
+        line_count = len(state["source"].splitlines())
+        delta = parse_patch(state["delta_patch"])
+
+        def place(f: dict[str, Any], line: Optional[int]) -> dict[str, Any]:
+            moved = {**f, "line": line}
+            return anchor_finding(moved, visible_lines=visible, line_count=line_count) or {**f, "line": None}
+
+        here, elsewhere = [], []
+        for f in previous["findings"]:
+            if f["file"] != path:
+                elsewhere.append({**f, "line": None})  # not reviewed this time, so nothing can be said
+            elif incremental and f.get("line"):
+                here.append((f, map_line(delta, f["line"])))
+            else:
+                here.append((f, f.get("line")))
+
+        same_code = (previous.get("head_sha") == meta["head_sha"]
+                     and previous.get("base_ref") in (None, meta["base_ref"]))
+        unchanged = same_code or (incremental and not state["delta_patch"])
+        verdicts = {}
+        if here and not unchanged:
+            listing = [{"index": i, "line": line,
+                        **{k: f[k] for k in ("severity", "category", "title", "description")}}
+                       for i, (f, line) in enumerate(here)]
+            try:
+                result = llm.invoke(
+                    purpose="followup", schema=FollowUpResult, system_prompt=load_prompt("pr_followup"),
+                    user_message=_diff_payload(state) + "\n\nEARLIER FINDINGS:\n" + json.dumps(listing, indent=1))
+            except LLMError as exc:
+                return _fail("error", exc)
+            verdicts = {v.index: v for v in result.verdicts}
+
+        still_open, resolved = list(elsewhere), []
+        for i, (f, line) in enumerate(here):
+            v = verdicts.get(i)  # no verdict = still open: never drop an issue by omission
+            if v is not None and v.status == "resolved":
+                resolved.append(place(f, line))
+            else:
+                still_open.append(place(f, v.line if v is not None and v.line and v.line > 0 else line))
+
+        # The deterministic checks outrank the model: if they still see it, it is not resolved.
+        seeded = state["seeded_findings"]
+        still_open += [f for f in resolved if already_reported(f, seeded)]
+        resolved = [f for f in resolved if not already_reported(f, seeded)]
+        fresh = [f for f in seeded if not already_reported(f, still_open)]
+
+        nothing_new = incremental and not _new_lines(state)
+        update = {"still_open": still_open, "resolved": resolved, "verified_findings": fresh,
+                  "next_step": AGGREGATE if nothing_new else REVIEW_AGAIN, "status": "history_checked",
+                  "_detail": f"{len(still_open)} earlier finding(s) still open, {len(resolved)} resolved"
+                             + ("; no new changes to review" if nothing_new else "")}
+        if nothing_new:
+            update.update(review_summary="No new changes to the reviewed file since the last review.",
+                          stop_reason="no_new_changes")
+        return update
+
     def review_changes(state: PRReviewState) -> dict[str, Any]:
         pass_no = state["pass_no"] + 1
         flags = state["analysis"].get("security_flags", [])
         parts = [_diff_payload(state),
                  "DETERMINISTIC SIGNALS:\n" + json.dumps(
                      {"dangerous_calls": flags, "syntax_ok": state["analysis"]["syntax_ok"]}, indent=1)]
-        reported = [{"line": f.get("line"), "title": f["title"]} for f in state["verified_findings"]]
+        reported = _brief([*state["still_open"], *state["verified_findings"]], "line", "title")
         if reported:
             parts.append("ALREADY REPORTED:\n" + json.dumps(reported, indent=1))
         if state["gaps"]:
@@ -187,8 +305,14 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
         metrics = dict(state["metrics"])
         visible = parse_patch(state["patch"]).visible_lines
         line_count = len(state["source"].splitlines())
+        new_lines = _new_lines(state) if state.get("scope") == "incremental" else None
         anchored = []
         for f in state["candidate_findings"]:
+            line = f.get("line")
+            if new_lines is not None and line is not None \
+                    and not any(abs(line - n) <= LINE_WINDOW for n in new_lines):
+                metrics["dropped_unchanged"] += 1
+                continue
             kept = anchor_finding(f, visible_lines=visible, line_count=line_count)
             if kept is None:
                 metrics["dropped_anchor"] += 1
@@ -226,20 +350,26 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
         for f in survivors:
             if f["confidence"] < settings.confidence_threshold:
                 metrics["dropped_low_confidence"] += 1
+            elif already_reported(f, state["still_open"]):
+                metrics["dropped_already_reported"] += 1
             else:
                 confident.append(f)
         before = len(dedupe(state["verified_findings"]))
         combined = dedupe([*state["verified_findings"], *confident])
         m0 = state["metrics"]
-        d = {k: metrics[k] - m0[k] for k in ("dropped_anchor", "dropped_rejected", "dropped_low_confidence")}
+        d = {k: metrics[k] - m0[k] for k in ("dropped_anchor", "dropped_rejected", "dropped_low_confidence",
+                                            "dropped_unchanged", "dropped_already_reported")}
+        follow_up_drops = (f"{d['dropped_unchanged']} outside the new changes, "
+                           f"{d['dropped_already_reported']} already reported, ") if state.get("previous") else ""
         return {"verified_findings": combined, "candidate_findings": [],
                 "new_in_last_pass": len(combined) - before, "metrics": metrics, "status": "verified",
                 "_detail": f"{len(state['candidate_findings'])} candidate(s): dropped {d['dropped_anchor']} bad line, "
-                           f"{d['dropped_rejected']} rejected by verifier, {d['dropped_low_confidence']} low confidence; "
+                           f"{d['dropped_rejected']} rejected by verifier, {d['dropped_low_confidence']} low confidence, "
+                           f"{follow_up_drops}"
                            f"{len(combined) - before} new verified"}
 
     def evaluate_review(state: PRReviewState) -> dict[str, Any]:
-        shown = [{k: f.get(k) for k in ("line", "severity", "category", "title")} for f in state["verified_findings"]]
+        shown = _brief([*state["still_open"], *state["verified_findings"]], "line", "severity", "category", "title")
         try:
             ev = llm.invoke(
                 purpose="evaluate", schema=ReviewEvaluation, system_prompt=load_prompt("pr_evaluator"),
@@ -258,8 +388,9 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
                            f"new findings last pass: {state.get('new_in_last_pass', 0)}"}
 
     def aggregate_findings(state: PRReviewState) -> dict[str, Any]:
-        findings = sort_findings(dedupe(state["verified_findings"]))
-        return {"findings": findings, "status": "aggregated", "_detail": f"{len(findings)} final finding(s)"}
+        findings = [{**f, "id": uuid.uuid4().hex} for f in sort_findings(dedupe(state["verified_findings"]))]
+        return {"findings": findings, "still_open": sort_findings(state["still_open"]), "status": "aggregated",
+                "_detail": f"{len(findings)} final finding(s)"}
 
     def finalize_review(state: PRReviewState) -> dict[str, Any]:
         final = build_final_response(state, llm_usage=dict(llm.usage), llm_retries=llm.retries)
@@ -270,6 +401,7 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
     graph = StateGraph(PRReviewState)
     for name, fn in [("validate_pr_url", validate_pr_url), ("fetch_pr_details", fetch_pr_details),
                      ("fetch_pr_diff", fetch_pr_diff), ("analyze_changes", analyze_changes),
+                     (CHECK_PREVIOUS, check_previous),
                      ("review_changes", review_changes), ("verify_findings", verify_findings),
                      ("evaluate_review", evaluate_review), ("route_decision", route_decision),
                      ("aggregate_findings", aggregate_findings), ("finalize_review", finalize_review)]:
@@ -277,15 +409,28 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
 
     graph.add_edge(START, "validate_pr_url")
     for src, dst in [("validate_pr_url", "fetch_pr_details"), ("fetch_pr_details", "fetch_pr_diff"),
-                     ("fetch_pr_diff", "analyze_changes"), ("analyze_changes", "review_changes"),
+                     ("fetch_pr_diff", "analyze_changes"),
                      ("review_changes", "verify_findings"), ("verify_findings", "evaluate_review"),
                      ("evaluate_review", "route_decision")]:
         graph.add_conditional_edges(src, next_unless_error(dst), {dst: dst, FINISH: FINISH})
+    graph.add_conditional_edges("analyze_changes", next_after_analysis,
+                                {CHECK_PREVIOUS: CHECK_PREVIOUS, REVIEW_AGAIN: REVIEW_AGAIN, FINISH: FINISH})
+    graph.add_conditional_edges(CHECK_PREVIOUS, next_after_history,
+                                {REVIEW_AGAIN: REVIEW_AGAIN, AGGREGATE: AGGREGATE, FINISH: FINISH})
     graph.add_conditional_edges("route_decision", next_after_decision,
                                 {REVIEW_AGAIN: REVIEW_AGAIN, AGGREGATE: AGGREGATE})
     graph.add_edge("aggregate_findings", FINISH)
     graph.add_edge(FINISH, END)
     return graph.compile()
+
+
+def next_after_analysis(state: PRReviewState) -> str:
+    first = CHECK_PREVIOUS if state.get("previous") else REVIEW_AGAIN
+    return next_unless_error(first)(state)
+
+
+def next_after_history(state: PRReviewState) -> str:
+    return next_unless_error(state.get("next_step", REVIEW_AGAIN))(state)
 
 
 def _annotate_trace(metrics: dict[str, Any]) -> None:
@@ -301,10 +446,13 @@ def _annotate_trace(metrics: dict[str, Any]) -> None:
 
 
 def run_pr_review(pr_url: str, settings: Settings, llm: StructuredLLM, github: GitHubClient,
-                  *, max_passes: Optional[int] = None) -> PRReviewState:
-    """Run the PR review workflow once and return the final state."""
+                  *, max_passes: Optional[int] = None,
+                  previous: Optional[dict[str, Any]] = None) -> PRReviewState:
+    """Run the PR review workflow once and return the final state.
+
+    `previous` (from `ReviewStore.baseline`) makes this a follow-up of an earlier review."""
     passes = settings.max_review_passes if max_passes is None else max_passes
-    state = initial_state(pr_url, max_passes=passes)
+    state = initial_state(pr_url, max_passes=passes, previous=previous)
     config = {
         "run_name": AGENT_NAME, "recursion_limit": recursion_limit(passes),
         "tags": [AGENT_NAME, f"v{AGENT_VERSION}"],

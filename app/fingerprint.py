@@ -7,7 +7,7 @@ import json
 from app.config import AGENT_VERSION, PROMPT_VERSION, Settings
 from app.llm import load_prompt
 
-PROMPTS = ("pr_reviewer", "pr_verifier", "pr_evaluator")
+PROMPTS = ("pr_reviewer", "pr_verifier", "pr_evaluator", "pr_followup")
 
 
 def review_fingerprint(settings: Settings) -> str:

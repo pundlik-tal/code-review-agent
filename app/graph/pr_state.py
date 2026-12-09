@@ -15,6 +15,12 @@ class PRReviewState(TypedDict, total=False):
     patch: str                     # GitHub patch text for that file
     analysis: dict[str, Any]       # AST analysis of `source`
     seeded_findings: list[dict[str, Any]]    # deterministic findings (secret scan, syntax error)
+    previous: Optional[dict[str, Any]]       # baseline from `ReviewStore.baseline`; None = first review
+    scope: str                               # follow-up only: "incremental" | "full"
+    fallback_reason: Optional[str]           # why a follow-up had to look at the full diff
+    delta_patch: str                         # changes to the file since the last reviewed commit
+    still_open: list[dict[str, Any]]         # earlier findings that still apply
+    resolved: list[dict[str, Any]]           # earlier findings that no longer apply
     candidate_findings: list[dict[str, Any]] # latest pass, not yet verified
     verified_findings: list[dict[str, Any]]  # accumulated across passes
     findings: list[dict[str, Any]]           # deduplicated + sorted (aggregate_findings)
@@ -34,11 +40,13 @@ class PRReviewState(TypedDict, total=False):
     final_response: dict[str, Any]
 
 
-def initial_state(pr_url: str, *, max_passes: int) -> PRReviewState:
+def initial_state(pr_url: str, *, max_passes: int,
+                  previous: Optional[dict[str, Any]] = None) -> PRReviewState:
     return PRReviewState(
-        pr_url=pr_url, pass_no=0, max_passes=max_passes, status="initialized", error=None,
+        pr_url=pr_url, previous=previous, delta_patch="", still_open=[], resolved=[], pass_no=0, max_passes=max_passes, status="initialized", error=None,
         skipped_files=[], seeded_findings=[], candidate_findings=[], verified_findings=[],
         findings=[], gaps=[], new_in_last_pass=0, tool_log=[], trace=[], stop_reason="",
         metrics={"started_at": time.perf_counter(), "node_latency_ms": {},
-                 "candidates": 0, "dropped_anchor": 0, "dropped_rejected": 0, "dropped_low_confidence": 0},
+                 "candidates": 0, "dropped_anchor": 0, "dropped_rejected": 0, "dropped_low_confidence": 0,
+                 "dropped_unchanged": 0, "dropped_already_reported": 0},
     )

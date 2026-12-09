@@ -21,6 +21,10 @@ def build_final_response(state: PRReviewState, *, llm_usage: dict[str, int], llm
     status = state.get("status", "error")
     completion = status if status in ("invalid_input", "error") else "completed"
     findings = state.get("findings", []) if completion == "completed" else []
+    still_open = state.get("still_open", []) if completion == "completed" else []
+    resolved = state.get("resolved", []) if completion == "completed" else []
+    outstanding = [*findings, *still_open]
+    previous = state.get("previous")
     metrics = dict(state.get("metrics", {}))
     started = metrics.pop("started_at", None)
     metrics["total_ms"] = int((time.perf_counter() - started) * 1000) if started else None
@@ -35,15 +39,22 @@ def build_final_response(state: PRReviewState, *, llm_usage: dict[str, int], llm
                "base_ref": meta.get("base_ref")},
         "reviewed_file": state.get("target_file"),
         "skipped_files": state.get("skipped_files", []),
-        "verdict": verdict_for(findings) if completion == "completed" else None,
+        "verdict": verdict_for(outstanding) if completion == "completed" else None,
         "summary": {
             "total": len(findings),
-            "changes_requested": sum(f["severity"] in ("critical", "high") for f in findings),
+            "changes_requested": sum(f["severity"] in ("critical", "high") for f in outstanding),
+            "still_open": len(still_open),
+            "resolved": len(resolved),
             "by_severity": {s: by_sev.get(s, 0) for s in SEVERITIES},
             "by_category": dict(Counter(f["category"] for f in findings)),
         },
         "review_summary": state.get("review_summary", ""),
-        "findings": findings,
+        "findings": findings,  # new in this review
+        "still_open": still_open,
+        "resolved": resolved,
+        "follow_up": {"previous_review_id": previous["review_id"], "previous_head_sha": previous["head_sha"],
+                      "scope": state.get("scope"), "fallback_reason": state.get("fallback_reason")}
+                     if previous else None,
         "stop_reason": state.get("stop_reason", ""),
         "trace": state.get("trace", []),
         "metrics": metrics,

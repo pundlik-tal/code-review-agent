@@ -72,9 +72,9 @@ class FakeLLM:
     """Scripted StructuredLLM. Each purpose has a queue; the last item repeats.
     Items may be a model, an exception (raised), or a callable(user_message) -> model."""
 
-    def __init__(self, *, review=None, verify=None, evaluate=None) -> None:
+    def __init__(self, *, review=None, verify=None, evaluate=None, followup=None) -> None:
         self.script = {"review": list(review or []), "verify": list(verify or []),
-                       "evaluate": list(evaluate or [])}
+                       "evaluate": list(evaluate or []), "followup": list(followup or [])}
         self.calls: list[str] = []
         self.usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         self.retries = 0
@@ -104,6 +104,8 @@ class FakeGitHub:
                          "state": "open", "head": {"sha": "abc123"}, "base": {"sha": "base1"},
                          "html_url": PR_URL, "changed_files": len(self.files)}
         self.error = error
+        self.compare: Any = {"status": "ahead", "files": []}  # or an exception to raise
+        self.compared: list[tuple[str, str]] = []
         self.calls: list[str] = []
         self.reviews: list[dict[str, Any]] = []
 
@@ -125,6 +127,13 @@ class FakeGitHub:
         if sha != self.pr["head"]["sha"]:
             raise GitHubNotFound("wrong sha")
         return self.source
+
+    def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]:
+        self._maybe_fail("compare_commits")
+        self.compared.append((base_sha, head_sha))
+        if isinstance(self.compare, Exception):
+            raise self.compare
+        return self.compare
 
     def create_review(self, ref: PRRef, *, head_sha: str, body: str, comments: list[dict[str, Any]]):
         self._maybe_fail("create_review")

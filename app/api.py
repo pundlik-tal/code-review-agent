@@ -21,6 +21,7 @@ from app.graph.pr_workflow import run_pr_review
 from app.llm import LangChainStructuredLLM, StructuredLLM
 from app.publisher import PublishError, publish_review
 from app.store import ReviewStore
+from app.tools.history import with_ids
 
 logger = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -57,7 +58,8 @@ def create_app(settings: Optional[Settings] = None, *, store: Optional[ReviewSto
 
     def _run(review_id: str, pr_url: str) -> None:
         try:
-            state = run_pr_review(pr_url, settings, make_llm(settings), make_github(settings))
+            previous = store.baseline(parse_pr_url(pr_url).key)
+            state = run_pr_review(pr_url, settings, make_llm(settings), make_github(settings), previous=previous)
             store.complete(review_id, state["final_response"])
         except Exception as exc:  # noqa: BLE001 - a job must always end in a terminal state
             logger.exception("review %s failed", review_id)
@@ -111,8 +113,9 @@ def create_app(settings: Optional[Settings] = None, *, store: Optional[ReviewSto
             raise HTTPException(status_code=409, detail="this review was already published")
         if not settings.github_token:
             raise HTTPException(status_code=400, detail="GITHUB_TOKEN with write access is required to publish")
+        posted = store.published_finding_ids(row["pr_key"])
         try:
-            result = publish_review(make_github(settings), row["report"] or {})
+            result = publish_review(make_github(settings), with_ids(review_id, row["report"] or {}), posted)
         except PublishError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except GitHubError as exc:

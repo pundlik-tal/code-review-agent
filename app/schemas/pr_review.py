@@ -61,6 +61,17 @@ class VerificationResult(BaseModel):
     verdicts: list[FindingVerdict]
 
 
+class FollowUpVerdict(BaseModel):
+    index: int  # position of the earlier finding in the list that was sent
+    status: Literal["still_open", "resolved"]
+    reason: str
+    line: Optional[int] = None  # where a still-open issue is now
+
+
+class FollowUpResult(BaseModel):
+    verdicts: list[FollowUpVerdict]
+
+
 class ReviewEvaluation(BaseModel):
     completeness: float = Field(ge=0, le=1)
     accuracy: float = Field(ge=0, le=1)

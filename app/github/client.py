@@ -33,6 +33,7 @@ class GitHubClient(Protocol):
     def get_pr(self, ref: PRRef) -> dict[str, Any]: ...
     def list_pr_files(self, ref: PRRef) -> list[dict[str, Any]]: ...
     def get_file_content(self, ref: PRRef, path: str, sha: str) -> str: ...
+    def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]: ...
     def create_review(self, ref: PRRef, *, head_sha: str, body: str,
                       comments: list[dict[str, Any]]) -> dict[str, Any]: ...
 
@@ -91,6 +92,11 @@ class HttpGitHubClient:
         resp = self._request("GET", f"{self._repo(ref)}/contents/{quote(path)}", params={"ref": sha},
                              headers={"Accept": "application/vnd.github.raw+json"})
         return resp.text
+
+    def compare_commits(self, ref: PRRef, base_sha: str, head_sha: str) -> dict[str, Any]:
+        """`status` ("ahead", "diverged", ...) and the changed `files` (GitHub lists at most 300)."""
+        span = f"{quote(base_sha, safe='')}...{quote(head_sha, safe='')}"
+        return self._request("GET", f"{self._repo(ref)}/compare/{span}").json()
 
     def create_review(self, ref: PRRef, *, head_sha: str, body: str,
                       comments: list[dict[str, Any]]) -> dict[str, Any]:
