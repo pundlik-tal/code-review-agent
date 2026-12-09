@@ -18,7 +18,7 @@ from app.tools.github_pr import GitHubError, fetch_pr, post_review
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="LLM pull-request review assistant (uses the gh CLI).")
-    p.add_argument("--pr", required=True, help="owner/repo#123 or a github.com pull request URL")
+    p.add_argument("--pr", help="owner/repo#123 or a github.com pull request URL (prompted if omitted)")
     p.add_argument("--post", action="store_true",
                    help="submit the review to GitHub as a COMMENT review (default: print only)")
     p.add_argument("--json", action="store_true", help="print the review payload as JSON")
@@ -36,8 +36,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
     configure_tracing(settings)
+    ref = args.pr
+    if not ref:
+        if not sys.stdin.isatty():
+            print("Error: --pr is required when input is not interactive", file=sys.stderr)
+            return 2
+        ref = input("PR to review (owner/repo#123 or URL): ").strip()
     try:
-        pr = fetch_pr(args.pr)
+        pr = fetch_pr(ref)
         outcome = run_pr_review(LangChainStructuredLLM(settings), pr)
     except (GitHubError, LLMError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

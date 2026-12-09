@@ -160,3 +160,32 @@ def test_cli_dry_run_does_not_post(wired, capsys):
 def test_cli_post_flag_posts(wired):
     assert cli.main(["--pr", "o/r#7", "--post"]) == 0
     assert len(wired) == 1 and wired[0]["event"] == "COMMENT"
+
+
+# ---- large PRs are reviewed in batches, not skipped ------------------------------
+def multi_file_diff(n=3):
+    return "".join(
+        f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n@@ -1,1 +1,2 @@\n x = 1\n+y{i} = {i}\n"
+        for i in range(n))
+
+
+def test_large_pr_is_split_into_batches(monkeypatch):
+    import app.agents.pr_reviewer as mod
+    from app.tools.diff_parser import render_chunks
+
+    monkeypatch.setattr(mod, "render_chunks", lambda files: render_chunks(files, budget_chars=100))
+    llm = FakePRLLM(PRReview(summary="s", verdict="comment", comments=[c(path="f0.py", line=2)]))
+    out = run_pr_review(llm, make_pr(diff=multi_file_diff()))
+    assert len(llm.messages) == 3 and "batch 1 of 3" in llm.messages[0]
+    assert [x.path for x in out.anchored] == ["f0.py"]  # same comment from every batch, deduped
+    assert out.not_reviewed == []
+
+
+def test_oversized_file_and_batch_cap_are_reported_not_reviewed():
+    from app.tools.diff_parser import render_chunks
+
+    files = parse_diff(multi_file_diff())
+    chunks, skipped = render_chunks(files, budget_chars=10)
+    assert chunks == [] and skipped == ["f0.py", "f1.py", "f2.py"]
+    chunks, skipped = render_chunks(files, budget_chars=100, max_chunks=1)
+    assert len(chunks) == 1 and skipped == ["f1.py", "f2.py"]
