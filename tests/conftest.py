@@ -30,3 +30,26 @@ def _isolated_langsmith(_isolated_env):
 @pytest.fixture
 def settings():
     return make_settings()
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Hard guarantee: any attempt to open a real network connection (even to localhost) fails the test.
+
+    The one exception is `socket.socketpair()`, which on Windows is emulated with a loopback connect
+    inside the stdlib `socket` module; asyncio/TestClient need it and it never leaves the process.
+    """
+    import socket
+    import sys
+
+    def blocked_connect(self, *args, **kwargs):
+        if sys._getframe(1).f_globals.get("__name__") == "socket":  # stdlib socketpair emulation
+            return real_connect(self, *args, **kwargs)
+        raise AssertionError("test attempted a real network connection")
+
+    def blocked_create_connection(*args, **kwargs):
+        raise AssertionError("test attempted a real network connection")
+
+    real_connect = socket.socket.connect
+    monkeypatch.setattr(socket.socket, "connect", blocked_connect)
+    monkeypatch.setattr(socket, "create_connection", blocked_create_connection)

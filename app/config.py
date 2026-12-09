@@ -12,12 +12,14 @@ from app.providers import resolve_provider
 
 logger = logging.getLogger(__name__)
 
-AGENT_NAME = "code-review-agent"
-AGENT_VERSION = "1.0.0"
-PROMPT_VERSION = "1.0.0"  # must match the `# version:` header in every prompt file
+AGENT_NAME = "pr-review-agent"
+AGENT_VERSION = "2.0.0"
+PROMPT_VERSION = "2.0.0"  # must match the `# version:` header in every prompt file
 
-MAX_ITERATIONS = 3
-TARGET_SCORE = 85
+MAX_REVIEW_PASSES = 2
+CONFIDENCE_THRESHOLD = 0.6
+MAX_FILE_CHARS = 60_000   # reviewed file larger than this -> invalid_input (never silently truncated)
+GITHUB_API_URL = "https://api.github.com"
 
 
 class ConfigError(RuntimeError):
@@ -33,11 +35,15 @@ class Settings:
     langsmith_api_key: str
     langsmith_project: str
     environment: str = "local"
-    max_iterations: int = MAX_ITERATIONS
-    target_score: int = TARGET_SCORE
+    github_token: str = ""          # empty = unauthenticated (public repos, low rate limit, no publishing)
+    github_api_url: str = GITHUB_API_URL
+    review_db_path: str = "reviews.db"
+    max_review_passes: int = MAX_REVIEW_PASSES
+    confidence_threshold: float = CONFIDENCE_THRESHOLD
+    max_file_chars: int = MAX_FILE_CHARS
     llm_timeout_s: float = 60.0
     llm_retries: int = 1  # extra attempts after a timeout / invalid structured output
-    sandbox_timeout_s: float = 5.0
+    github_timeout_s: float = 20.0
 
 
 def _truthy(value: str | None) -> bool:
@@ -79,8 +85,10 @@ def load_settings(
         llm_api_key=api_key,
         langsmith_tracing=tracing,
         langsmith_api_key=ls_key,
-        langsmith_project=(env.get("LANGSMITH_PROJECT") or "").strip() or "code-review-agent-demo",
+        langsmith_project=(env.get("LANGSMITH_PROJECT") or "").strip() or "pr-review-agent",
         environment=(env.get("APP_ENV") or "local").strip(),
+        github_token=(env.get("GITHUB_TOKEN") or "").strip(),
+        review_db_path=(env.get("REVIEW_DB_PATH") or "").strip() or "reviews.db",
     )
 
 
