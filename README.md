@@ -146,39 +146,11 @@ limit is 60 requests an hour.
 
 ```mermaid
 flowchart LR
-    user([User])
-
-    subgraph local["Local machine"]
-        ui["Web UI<br/>app/static/index.html"]
-        api["FastAPI backend<br/>app/api.py"]
-        cli["CLI<br/>app/main.py"]
-        graph_["LangGraph workflow<br/>app/graph"]
-        tools["Deterministic tools<br/>app/tools"]
-        pub["Publisher<br/>app/publisher.py"]
-        db[("SQLite<br/>app/store.py")]
-        ghc["GitHub client<br/>app/github"]
-        llm["LLM adapter<br/>app/llm.py, app/providers.py"]
-    end
-
-    github[["GitHub REST API"]]
-    provider[["LLM provider"]]
-    smith[["LangSmith, optional"]]
-
-    user --> ui
-    user --> cli
-    ui -->|HTTP| api
-    api -->|background job| graph_
-    api <-->|jobs, reports, cache| db
-    api -->|publish on request| pub
-    cli --> graph_
-    cli -->|"--publish"| pub
-    graph_ --> tools
-    graph_ --> ghc
-    graph_ --> llm
-    pub --> ghc
-    ghc <--> github
-    llm <--> provider
-    graph_ -.->|traces| smith
+    user([User]) --> app["Web UI / CLI"]
+    app --> agent["Review agent<br/>(LangGraph)"]
+    app <--> db[("SQLite<br/>saved reviews")]
+    agent <--> github[["GitHub"]]
+    agent <--> llm[["LLM provider"]]
 ```
 
 ## Request sequence (web UI)
@@ -186,88 +158,63 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     actor U as User
-    participant UI as Web UI
-    participant API as FastAPI
-    participant DB as SQLite
-    participant W as Workflow
+    participant A as App
     participant GH as GitHub
     participant L as LLM
 
-    U->>UI: Paste PR URL
-    UI->>API: POST /api/reviews
-    API->>GH: Get current head SHA and base branch
-    API->>DB: Look for a reusable review
-    alt Stored result matches, or same review already running
-        DB-->>API: Existing job
-        API-->>UI: 202 with existing id
-    else No match
-        API->>DB: Create job (running)
-        API-->>UI: 202 with new id
-        API->>W: Run in background
-        W->>DB: Load previous review (baseline)
-        W->>GH: PR details, changed files, file source
-        opt Follow-up with new commits
-            W->>GH: Compare last reviewed commit to head
-        end
-        opt Follow-up with earlier findings and changed code
-            W->>L: Which earlier findings are resolved?
-        end
-        opt Context gathering on, and something to review
-            loop Until the LLM finishes, at most 5 tool calls
-                W->>L: Which tool next?
-                W->>GH: List files or read a file
-            end
-        end
-        loop Up to 2 passes, skipped if nothing new
-            W->>L: Review changes
-            opt Candidate findings exist
-                W->>L: Verify findings
-            end
-            W->>L: Evaluate review
-        end
-        W->>DB: Save report
-    end
-
-    loop Until the job finishes
-        UI->>API: GET /api/reviews/{id}
-        API->>DB: Read job
-        API-->>UI: Status and report
-    end
-    UI-->>U: Show findings
-
-    opt User clicks Publish to GitHub
-        UI->>API: POST /api/reviews/{id}/publish
-        API->>DB: Get findings already posted
-        API->>GH: Create one review (event=COMMENT)
-        API->>DB: Mark as published
-        API-->>UI: Review URL
+    U->>A: Submit PR URL
+    A->>GH: Fetch PR and diff
+    A->>L: Review and verify
+    L-->>A: Findings
+    A-->>U: Show report
+    opt User clicks Publish
+        A->>GH: Post review comments
     end
 ```
 
 ## How it works
 
+One LangGraph workflow with specialised LLM agents and two loops. Blue boxes are LLM agents, grey boxes are
+plain code and tools.
+
 ```mermaid
 flowchart TD
-    start([PR URL]) --> validate[validate_pr_url]
-    validate --> details[fetch_pr_details]
-    details --> diff[fetch_pr_diff]
-    diff --> analyze[analyze_changes]
-    analyze -->|first review| context["gather_context<br/>(optional ReAct loop)"]
-    analyze -->|follow-up| previous[check_previous]
-    previous -->|new changes| context
-    context --> review[review_changes]
-    previous -->|nothing new| aggregate[aggregate_findings]
-    review --> verify[verify_findings]
-    verify --> evaluate[evaluate_review]
-    evaluate --> route{route_decision}
-    route -->|another pass| review
-    route -->|done| aggregate
-    aggregate --> finalize[finalize_review]
-    finalize --> done([Report])
+    url([PR URL]) --> prep["Prepare<br/>tools: GitHub API, diff parser,<br/>AST analyzer, secret scan"]
+    prep --> context
+
+    subgraph react["ReAct loop: optional, max 5 tool calls"]
+        context["Context agent"]
+        tools["Tools<br/>search_callers, read_file"]
+        context -->|act| tools
+        tools -->|observe| context
+    end
+
+    context --> reviewer
+
+    subgraph reflect["Reflection loop: max 2 passes"]
+        reviewer["Reviewer agent"] --> verifier["Verifier agent"]
+        verifier --> evaluator["Evaluator agent"]
+        evaluator -->|gaps found| reviewer
+    end
+
+    evaluator -->|done| report["Report<br/>de-duplicate and sort"]
+    report -->|human approves| publish["Publish to GitHub"]
+
+    classDef agent fill:#dbeafe,stroke:#2563eb,color:#111
+    classDef code fill:#f3f4f6,stroke:#6b7280,color:#111
+    class context,reviewer,verifier,evaluator agent
+    class prep,tools,report,publish code
 ```
 
-Not drawn: if any step fails or the input is invalid, the workflow jumps straight to `finalize_review`,
-which reports the error.
+| Pattern | Where | Purpose |
+|---|---|---|
+| ReAct (reason, act, observe) | Context agent | The LLM chooses which tool to call to look up related code. |
+| Generator and critic | Reviewer, then Verifier | A second, skeptical agent rejects wrong findings. |
+| Reflection (evaluator loop) | Evaluator | Sends the Reviewer back to cover gaps. Code decides when to stop. |
+| Human in the loop | Publish | Nothing is posted to GitHub unless you ask. |
+
+The agents are separate LLM roles, each with its own prompt, run by the same graph. Follow-up reviews add one
+more agent first, which checks whether earlier findings are resolved.
 
 | Node | What it does | LLM? |
 |---|---|---|
