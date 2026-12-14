@@ -7,8 +7,9 @@ Demo PRs, all against the throwaway base branch `demo/showcase-base` (do not mer
 
 | PR | Branch | Purpose |
 |---|---|---|
-| #16 | `demo/pr-discounts` | Main demo: every pattern in one run |
-| #17 | `demo/pr-clean-refactor` | Clean refactor: false-positive guard |
+| #18 | `demo/pr-orders-overhaul` | Main demo: ReAct over several callers, many candidates for the critic, and a likely second pass |
+| #17 | `demo/pr-clean-refactor` | Clean refactor: false-positive guard (the context agent has nothing to look up here) |
+| #16 | `demo/pr-discounts` | Smaller alternative with one caller |
 
 ## 0. Prep (once)
 
@@ -51,19 +52,19 @@ In the UI, submit `https://github.com/pundlik-tal/code-review-agent/pull/17`.
 
 Expected: no issues. The Reviewer may propose candidates, but the Verifier and the 0.6 confidence threshold remove them.
 
-## 3. Main demo: PR #16, all patterns in one run (8 min)
+## 3. Main demo: PR #18, all patterns in one run (8 min)
 
-In the UI, submit `https://github.com/pundlik-tal/code-review-agent/pull/16`. Watch the server console while it runs,
+In the UI, submit `https://github.com/pundlik-tal/code-review-agent/pull/18`. Watch the server console while it runs,
 then open the **Agent trace** panel under the findings.
 
 | Trace step | What to say | Pattern |
 |---|---|---|
 | `validate_pr_url`, `fetch_*` | The gate allows exactly one `.py` file. | Fail-fast gate |
-| `analyze_changes` | The hard-coded `PROMO_API_KEY` is reported as critical. No LLM was called. | Tools before the LLM |
-| `gather_context` | The model calls `search_callers(apply_discount)`, then `read_file(sample_app/showcase/report.py)`, then finishes. Each call shows the model's reason. Cap: 5 calls. | ReAct (reason, act, observe) |
-| `review_changes` | The finding that `report.py` breaks (a dict used in arithmetic) exists only because of the context step. | Context-aware review |
-| `verify_findings` | Code drops bad lines first. Then a skeptical LLM confirms or rejects each finding. | Generator and critic |
-| `evaluate_review`, `route_decision` | The evaluator reports gaps (empty-list division, swallowed exception). Code, not the LLM, decides on a second pass. | Reflection loop, code-owned budget (max 2) |
+| `analyze_changes` | The hard-coded `PAYMENT_API_KEY` is reported as critical. No LLM was called. | Tools before the LLM |
+| `gather_context` | Expect `search_callers(calculate_total)` and `search_callers(get_customer)`, then `read_file` on some of `invoice_service.py`, `checkout_service.py`, `exporter.py`, `notifications.py`. Each call shows the model's reason. Cap: 5 calls. | ReAct (reason, act, observe) |
+| `review_changes` | Findings such as "`calculate_total` now returns a dict but `checkout_service.py` compares it with a number" exist only because of the context step. | Context-aware review |
+| `verify_findings` | Code drops bad lines first. Then a skeptical LLM confirms, adjusts or rejects each candidate. | Generator and critic |
+| `evaluate_review`, `route_decision` | The evaluator may report gaps (SQL string, division by zero, mutable default, swallowed exception, float equality, unclosed file). Code, not the LLM, decides on a second pass. | Reflection loop, code-owned budget (max 2) |
 | `aggregate_findings`, `finalize_review` | De-duplicate, sort, verdict `changes_requested`. | Deterministic routing |
 
 **Server console.** Each graph step logs `step N <node> (<kind>, pass P, T ms): <detail>`. Each ReAct round logs
@@ -77,7 +78,7 @@ differently each run, so rehearse once. If a finding is missing, use **Re-review
 
 ## 4. Human in the loop (1 min)
 
-Show that nothing has appeared on PR #16 on GitHub. Then click **Publish to GitHub** (needs a write token).
+Show that nothing has appeared on PR #18 on GitHub. Then click **Publish to GitHub** (needs a write token).
 One `COMMENT` review with inline comments appears. Click Publish again to show it posts only once.
 
 ## 5. Follow-up review (4 min)
@@ -85,21 +86,22 @@ One `COMMENT` review with inline comments appears. Click Publish again to show i
 Push a second commit that fixes the key and adds a new issue:
 
 ```bash
-git checkout demo/pr-discounts
+git checkout demo/pr-orders-overhaul
 ```
 
-In `sample_app/showcase/discounts.py`:
-- replace the literal with `PROMO_API_KEY = os.environ.get("PROMO_API_KEY", "")` and add `import os`
+In `sample_app/showcase/orders.py`:
+- replace the literal with `PAYMENT_API_KEY = os.environ.get("PAYMENT_API_KEY", "")` and add `import os`
+- fix `find_orders` to use a `?` placeholder
 - append `def tag_all(items, tags=[]):` that appends to `tags` and returns it
 
 ```bash
-git commit -am "Load promo key from env; add tag_all" && git push
+git commit -am "Load key from env; parameterise find_orders; add tag_all" && git push
 ```
 
-Submit PR #16 again in the UI. Only the new commits are reviewed, and the report splits findings into:
-- **Resolved:** the hard-coded key
-- **Still open:** the empty-list division and the swallowed exception
-- **New:** the mutable default
+Submit PR #18 again in the UI. Only the new commits are reviewed, and the report splits findings into:
+- **Resolved:** the hard-coded key and the SQL string
+- **Still open:** the division by zero, swallowed exception, float equality and unclosed file
+- **New:** the mutable default in `tag_all`
 
 Publish again: only findings not already posted are sent. Follow-ups work in the web UI and API; the CLI always runs fresh.
 
@@ -118,4 +120,4 @@ Submit the same PR URL with no new commit. It returns instantly with `cached: tr
 ## Tips
 
 - Keep the offline demo (step 1) as a fallback if the API or network fails.
-- Clean up afterwards: close #16 and #17 without merging, then delete `demo/showcase-base`.
+- Clean up afterwards: close #16, #17 and #18 without merging, then delete `demo/showcase-base`.
