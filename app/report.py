@@ -83,4 +83,7 @@ def format_report(final: dict[str, Any]) -> str:
                   f"  {loc}", f"  {f['description']}", f"  Suggested fix: {f['suggested_fix']}"]
     if final["skipped_files"]:
         lines += ["", f"Skipped (not reviewed): {', '.join(final['skipped_files'])}"]
+    for step in final["trace"]:
+        if step["node"] == "gather_context":
+            lines += ["", f"Context gathering: {step['detail']}"]
     return "\n".join(lines)

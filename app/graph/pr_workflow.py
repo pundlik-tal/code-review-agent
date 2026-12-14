@@ -288,12 +288,15 @@ def build_graph(llm: StructuredLLM, github: GitHubClient, settings: Settings):
         tools = RepoTools(github, _ref(state), state["pr_meta"]["head_sha"], state["target_file"])
         found = gather(llm, tools, _diff_payload(state))
         log = state["tool_log"]
-        for action, _, ok in found.calls:
+        for action, _, ok, _ in found.calls:
             log = _log({**state, "tool_log": log}, action, GATHER_CONTEXT, started, ok)
-        steps = ", ".join(f"{a}({arg})" + ("" if ok else " [failed]") for a, arg, ok in found.calls)
-        detail = f"{len(found.calls)} tool call(s)" + (f": {steps}" if steps else "")
+        steps = "".join(f"\n  {a}({arg})" + ("" if ok else " [failed]") + f" - {why}"
+                        for a, arg, ok, why in found.calls)
+        if found.finish_reason:
+            steps += f"\n  finish - {found.finish_reason}"
+        detail = f"{len(found.calls)} tool call(s)" + (f":{steps}" if steps else "")
         if found.error:
-            detail += f"; stopped early: {found.error}"
+            detail += f"\n  stopped early: {found.error}"
         return {"related_context": found.context, "tool_log": log, "status": "context_gathered",
                 "_detail": detail}
 

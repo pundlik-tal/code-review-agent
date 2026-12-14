@@ -5,6 +5,7 @@ from app.github.client import GitHubRateLimited
 from app.github.url import PRRef
 from app.graph.pr_workflow import run_pr_review
 from app.llm import LLMError
+from app.report import format_report
 from app.schemas.pr_review import ContextAction
 from app.tools.context_gatherer import (
     MAX_FETCHED_FILES, MAX_OBSERVATION_CHARS, MAX_TOOL_CALLS, RepoTools, ToolError, gather,
@@ -17,8 +18,8 @@ CALLER = "from app.pay import charge\n\n\ndef checkout(cart):\n    return charge
 CALL_LINE = "app/orders.py:5: return charge(cart.total)"
 
 
-def act(action, argument=""):
-    return ContextAction(thought="t", action=action, argument=argument)
+def act(action, argument="", thought="t"):
+    return ContextAction(thought=thought, action=action, argument=argument)
 
 
 def repo_github(**kw):
@@ -50,7 +51,7 @@ def test_callers_found_by_the_model_reach_every_review_prompt():
     def capture(name, reply):
         return [lambda message: prompts.setdefault(name, message) and reply]
 
-    llm = llm_with(act("search_callers", "charge"), act("finish"),
+    llm = llm_with(act("search_callers", "charge", "the signature changed"), act("finish", thought="seen enough"),
                    review=capture("review", review_pass(pr_finding())),
                    verify=capture("verify", verification((0, "confirmed"))),
                    evaluate=capture("evaluate", evaluation()))
@@ -60,7 +61,9 @@ def test_callers_found_by_the_model_reach_every_review_prompt():
     assert state["final_response"]["completion_status"] == "completed"
     for name in ("review", "verify", "evaluate"):
         assert CALL_LINE in prompts[name].split("<related_context>")[1]
-    assert context_node(state)["detail"] == "1 tool call(s): search_callers(charge)"
+    assert context_node(state)["detail"] == (
+        "1 tool call(s):\n  search_callers(charge) - the signature changed\n  finish - seen enough")
+    assert f"Context gathering: {context_node(state)['detail']}" in format_report(state["final_response"])
     assert [t["tool"] for t in state["tool_log"] if t["node"] == "gather_context"] == ["search_callers"]
 
 
@@ -107,7 +110,7 @@ def test_a_bad_request_is_shown_to_the_model_but_not_to_the_reviewer():
     llm = FakeLLM(context=[act("read_file", "../.env"), then_finish])
     found = gather(llm, repo_tools(repo_github()), "task")
     assert "ERROR: no Python file" in messages[0]
-    assert found.context == "" and found.calls == [("read_file", "../.env", False)]
+    assert found.context == "" and found.calls == [("read_file", "../.env", False, "t")]
 
 
 def test_search_stays_within_the_file_budget_and_says_how_much_it_searched():

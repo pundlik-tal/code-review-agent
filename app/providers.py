@@ -35,7 +35,8 @@ PROVIDERS: dict[str, Provider] = {p.name: p for p in [
     Provider(
         "anthropic", "langchain_anthropic", "ChatAnthropic", "langchain-anthropic", "ANTHROPIC_API_KEY",
         "claude-sonnet-5-5",
-        lambda m, k, t: dict(model=m, api_key=k, timeout=t, max_retries=0, temperature=0),
+        # no temperature: current Claude models reject non-default sampling parameters
+        lambda m, k, t: dict(model=m, api_key=k, timeout=t, max_retries=0),
         # forced tool calling is unsupported on newer Claude models; native JSON schema works
         structured_kwargs={"method": "json_schema"},
     ),
