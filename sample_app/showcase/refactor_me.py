@@ -1,5 +1,4 @@
 def label(name, qty):
     if qty == 0:
-        return name + ": out of stock"
-    else:
-        return name + ": " + str(qty) + " left"
+        return f"{name}: out of stock"
+    return f"{name}: {qty} left"
