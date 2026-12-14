@@ -133,3 +133,85 @@ Submit the same PR URL with no new commit. It returns instantly with `cached: tr
 
 - Keep the offline demo (step 1) as a fallback if the API or network fails.
 - Clean up afterwards: close #16, #17 and #18 without merging, then delete `demo/showcase-base`.
+
+---
+
+# Presenter script
+
+Say-and-show notes for presenting PR #18. Items marked "expect" describe what usually happens; exact output
+varies between runs, so rehearse once.
+
+## 1. The idea (1 min)
+**Show:** the README flowchart (blue boxes are LLM agents, grey boxes are code).
+**Say:** "Paste a PR URL and get a review. It isn't one big prompt. It's a fixed workflow of code and four LLM
+roles: Context, Reviewer, Verifier and Evaluator. Code owns the routing, and the LLM only does the judgment calls."
+
+## 2. Submit PR #18 (30 sec)
+**Show:** the UI with the server console beside it.
+**Say:** "The PR changes one file, but it changes a function's return value used in four other files, and it has
+several unrelated bugs. I'll point at three things: the UI trace, the console log and LangSmith."
+
+## 3. Code before the LLM (1 min)
+**Point at:** `analyze_changes` in the trace, and the secret finding.
+**Say:** "The hard-coded key is found by a regex scan before any LLM is called. Deterministic checks go first, so
+the model never needs to be trusted for those."
+
+## 4. ReAct: the context agent (3 min)
+**Point at:** the `gather_context` entry, the `ReAct n/5 thought / action` console lines, and the tool spans in LangSmith.
+**Say:**
+- "The Reviewer only sees the changed file. So first an agent decides what else to look at."
+- "It runs a loop: reason, act, observe. It says why it wants a lookup, calls `search_callers(calculate_total)`,
+  reads the result, then maybe `read_file` on a caller. When it has enough, it chooses `finish`. Capped at 5 calls."
+- "The model chose those calls. Code only executes them, read-only and limited to Python files in this repo."
+- "That's why the review can say 'this breaks `checkout_service.py`'. Without this step it couldn't know."
+
+**Expect:** calls to `calculate_total` and `get_customer`, and a few `read_file` calls.
+
+## 5. Adaptive thinking (2 min, needs `LLM_THINKING=summarized`)
+**Point at:** the `LLM ... thinking:` console lines, and the thinking blocks in an `llm:context` or `llm:review` span.
+**Say:**
+- "On top of the visible `thought`, the model also thinks internally, and it decides how much by itself."
+- "With `LLM_THINKING=summarized` we see a summary of that. It's a summary, not the raw reasoning, and it's billed
+  either way."
+- "Adaptive means it doesn't think equally hard everywhere. Compare the trivial PR #17 with this one."
+
+**Show the comparison:** same settings on #17 and #18, then #18 with `LLM_EFFORT=low` against `high`. Compare
+thinking length, tool calls, findings and latency.
+**Caveat:** thinking together with structured output was not verified against the live API when this was written.
+If a run fails, skip this step and say it is opt-in.
+
+## 6. Generator and critic (2 min)
+**Point at:** `review_changes`, then `verify_findings`.
+**Say:** "The Reviewer proposes findings. A second, skeptical agent tries to knock them down. Code first drops
+findings on lines that don't exist and demotes ones on untouched lines. Then the Verifier confirms, adjusts or
+rejects each one, and anything under 0.6 confidence is removed. That's how we cut false positives."
+**Contrast:** PR #17, where everything is filtered out and the result is "no issues".
+
+## 7. Reflection loop with code-owned routing (2 min)
+**Point at:** `evaluate_review`, `route_decision`, and the console line `route_decision: ...`.
+**Say:**
+- "The Evaluator scores completeness and lists gaps."
+- "Another pass runs only if four things are true: it asked for one, it listed a gap, budget remains (max 2
+  passes), and the last pass added something new."
+- "The LLM suggests, but code decides. That bounds cost and prevents endless loops."
+
+**Expect:** a second pass is likely on #18 but not guaranteed. If it stops at one, say that is the budget logic
+working. Fallback: `python -m samples.run_demo two_pass`.
+
+## 8. Human in the loop (1 min)
+**Show:** the GitHub PR page with no comments, then the **Publish** button.
+**Say:** "Nothing is posted until a person clicks. It posts one `COMMENT` review, never approves, and only once."
+
+## 9. Follow-up review (2 min)
+**Do:** push the second commit (step 5 above), then re-submit.
+**Say:** "Only the new commits are reviewed. Findings are new, still open or resolved, and earlier ones aren't repeated."
+
+## 10. Close (30 sec)
+"Four patterns, all visible: ReAct for lookups, generator and critic to cut false positives, reflection for
+coverage, and a human gate for the one outward action. The LLM judges and code controls."
+
+## Likely questions
+- **Is it deterministic?** Everything except the LLM's wording is code. Real LLM output varies run to run.
+- **Why a workflow and not a free agent?** Predictable cost and behaviour, with agent freedom confined to the ReAct step.
+- **Does it expose the model's reasoning?** Only the `thought` field and thinking summaries, not the raw chain of thought.
+- **Privacy?** The diff and file source go to the LLM, and to LangSmith if tracing is on.
