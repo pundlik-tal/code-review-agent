@@ -76,6 +76,18 @@ then open the **Agent trace** panel under the findings.
 The thought is a short, redacted one-line statement of why the model chose the call. A real LLM can word it
 differently each run, so rehearse once. If a finding is missing, use **Re-review anyway**.
 
+### 3b. Show adaptive thinking (Anthropic only, optional)
+
+Add to `.env` and restart the server: `LLM_THINKING=summarized` and `LLM_EFFORT=high`.
+
+- Server console: each LLM call logs `LLM <purpose> thinking: <summary>` before its result.
+- LangSmith: open an `llm:context` or `llm:review` span and look for thinking blocks in its output; compare
+  `output_tokens` between runs.
+- Compare behaviour, not one run: review #17 (trivial) and #18 (hard) with the same settings, then #18 with
+  `LLM_EFFORT=low` and `high`. Compare thinking length, number of ReAct tool calls, findings, passes and latency.
+
+The summary is the model's own account, not the raw chain of thought, and it varies between runs.
+
 ## 4. Human in the loop (1 min)
 
 Show that nothing has appeared on PR #18 on GitHub. Then click **Publish to GitHub** (needs a write token).

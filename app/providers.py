@@ -83,8 +83,11 @@ def resolve_provider(name: str) -> Provider:
     return PROVIDERS[key]
 
 
-def build_chat_model(provider: str, model: str, api_key: Optional[str], timeout_s: float) -> Any:
-    """Instantiate the LangChain chat model for `provider`. Makes no network call."""
+def build_chat_model(provider: str, model: str, api_key: Optional[str], timeout_s: float,
+                     *, thinking: str = "", effort: str = "") -> Any:
+    """Instantiate the LangChain chat model for `provider`. Makes no network call.
+
+    `thinking` / `effort` are Anthropic-only and opt-in; settings validation rejects them elsewhere."""
     spec = resolve_provider(provider)
     try:
         cls = getattr(importlib.import_module(spec.module), spec.class_name)
@@ -93,4 +96,12 @@ def build_chat_model(provider: str, model: str, api_key: Optional[str], timeout_
             f"provider '{spec.name}' needs the '{spec.pip_package}' package: "
             f"pip install {spec.pip_package}"
         ) from exc
-    return cls(**spec.build_kwargs(model, api_key, timeout_s))
+    kwargs = spec.build_kwargs(model, api_key, timeout_s)
+    if thinking or effort:
+        if spec.name != "anthropic":
+            raise ValueError(f"thinking and effort settings are not supported for provider '{spec.name}'")
+        if thinking:  # adaptive: the model decides when and how much to think; summaries make it visible
+            kwargs["thinking"] = {"type": "adaptive", "display": thinking}
+        if effort:
+            kwargs["effort"] = effort
+    return cls(**kwargs)

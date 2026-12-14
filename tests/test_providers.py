@@ -106,10 +106,50 @@ def test_client_passes_provider_specific_structured_output_kwargs(name, expected
 def test_client_builds_the_selected_providers_model(monkeypatch):
     built = {}
 
-    def fake_build(provider, model, key, timeout):
-        built.update(provider=provider, model=model, key=key, timeout=timeout)
+    def fake_build(provider, model, key, timeout, **extra):
+        built.update(provider=provider, model=model, key=key, timeout=timeout, **extra)
         return FakeChat(lambda: None)
 
     monkeypatch.setattr("app.llm.build_chat_model", fake_build)
     LangChainStructuredLLM(make_settings(llm_provider="google", llm_model="g", llm_api_key="k"))
-    assert built == {"provider": "google", "model": "g", "key": "k", "timeout": 60.0}
+    assert built == {"provider": "google", "model": "g", "key": "k", "timeout": 60.0, "thinking": "", "effort": ""}
+
+
+def test_thinking_and_effort_are_off_by_default_and_reach_the_anthropic_model():
+    pytest.importorskip("langchain_anthropic")
+    plain = build_chat_model("anthropic", "claude-sonnet-5-5", "k", 30)
+    assert plain.thinking is None
+    model = build_chat_model("anthropic", "claude-sonnet-5-5", "k", 30, thinking="summarized", effort="medium")
+    assert model.thinking == {"type": "adaptive", "display": "summarized"}
+    payload = model._get_request_payload([("user", "hi")])
+    assert payload["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert payload["output_config"]["effort"] == "medium"
+
+
+@pytest.mark.parametrize("env", [
+    {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "k", "LLM_THINKING": "summarized"},
+    {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "k", "LLM_EFFORT": "low"},
+    {"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "k", "LLM_EFFORT": "extreme"},
+    {"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "k", "LLM_THINKING": "on"},
+])
+def test_bad_thinking_settings_are_rejected(env):
+    with pytest.raises(ConfigError):
+        load_settings(env)
+
+
+def test_thinking_settings_are_read_for_anthropic():
+    s = load_settings({"LLM_PROVIDER": "claude", "ANTHROPIC_API_KEY": "k",
+                       "LLM_THINKING": "Summarized", "LLM_EFFORT": "HIGH"})
+    assert (s.llm_thinking, s.llm_effort) == ("summarized", "high")
+    assert load_settings({"ANTHROPIC_API_KEY": "k", "LLM_PROVIDER": "anthropic"}).llm_thinking == ""
+
+
+def test_thinking_summaries_are_logged_per_call(caplog):
+    from langchain_core.messages import AIMessage
+    raw = AIMessage(content=[{"type": "thinking", "thinking": "the signature\nchanged"},
+                             {"type": "text", "text": "{}"}])
+    chat = FakeChat(lambda: {"raw": raw, "parsed": review_pass(pr_finding()), "parsing_error": None})
+    llm = LangChainStructuredLLM(make_settings(), chat_model=chat)
+    with caplog.at_level("INFO", logger="app.llm"):
+        llm.invoke(purpose="review", schema=ReviewPass, system_prompt="s", user_message="u")
+    assert "LLM review thinking: the signature changed" in caplog.text

@@ -45,7 +45,8 @@ class LangChainStructuredLLM:
         provider = resolve_provider(settings.llm_provider)
         if chat_model is None:
             chat_model = build_chat_model(
-                provider.name, settings.llm_model, settings.llm_api_key or None, settings.llm_timeout_s
+                provider.name, settings.llm_model, settings.llm_api_key or None, settings.llm_timeout_s,
+                thinking=settings.llm_thinking, effort=settings.llm_effort,
             )
         self._model = chat_model
         self._structured_kwargs = provider.structured_kwargs
@@ -57,6 +58,16 @@ class LangChainStructuredLLM:
         meta = getattr(raw, "usage_metadata", None) or {}
         for key in self.usage:
             self.usage[key] += int(meta.get(key, 0) or 0)
+
+    @staticmethod
+    def _log_thinking(purpose: str, raw: Any) -> None:
+        """Log the model's thinking summaries (only present when LLM_THINKING is on)."""
+        content = getattr(raw, "content", None)
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "thinking" and block.get("thinking"):
+                logger.info("LLM %s thinking: %s", purpose, " ".join(str(block["thinking"]).split()))
 
     def invoke(self, *, purpose: str, schema: type[T], system_prompt: str, user_message: str) -> T:
         runnable = self._model.with_structured_output(
@@ -71,6 +82,7 @@ class LangChainStructuredLLM:
             try:
                 out = runnable.invoke(messages, config={"run_name": f"llm:{purpose}"})
                 self._add_usage(out.get("raw"))
+                self._log_thinking(purpose, out.get("raw"))
                 if out.get("parsing_error") is not None:
                     raise out["parsing_error"]
                 parsed = out.get("parsed")

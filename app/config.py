@@ -20,6 +20,7 @@ MAX_REVIEW_PASSES = 2
 CONFIDENCE_THRESHOLD = 0.6
 MAX_FILE_CHARS = 60_000   # reviewed file larger than this -> invalid_input (never silently truncated)
 GITHUB_API_URL = "https://api.github.com"
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ConfigError(RuntimeError):
@@ -45,6 +46,8 @@ class Settings:
     llm_retries: int = 1  # extra attempts after a timeout / invalid structured output
     github_timeout_s: float = 20.0
     gather_context: bool = False  # ReAct step that reads other repo files before reviewing
+    llm_thinking: str = ""  # Anthropic only: "summarized" returns readable thinking summaries; "" = provider default
+    llm_effort: str = ""    # Anthropic only: low | medium | high | xhigh | max; "" = model default
 
 
 def _truthy(value: str | None) -> bool:
@@ -74,6 +77,15 @@ def load_settings(
         model = (env.get("OPENAI_MODEL") or "").strip()
     model = model or provider.default_model
 
+    thinking = (env.get("LLM_THINKING") or "").strip().lower()
+    effort = (env.get("LLM_EFFORT") or "").strip().lower()
+    if thinking and thinking != "summarized":
+        raise ConfigError("LLM_THINKING must be empty or 'summarized'.")
+    if effort and effort not in EFFORT_LEVELS:
+        raise ConfigError(f"LLM_EFFORT must be one of {', '.join(EFFORT_LEVELS)} (or empty).")
+    if (thinking or effort) and provider.name != "anthropic":
+        raise ConfigError("LLM_THINKING and LLM_EFFORT are supported only with LLM_PROVIDER=anthropic.")
+
     tracing = _truthy(env.get("LANGSMITH_TRACING"))
     ls_key = (env.get("LANGSMITH_API_KEY") or "").strip()
     if tracing and not ls_key:
@@ -91,6 +103,8 @@ def load_settings(
         github_token=(env.get("GITHUB_TOKEN") or "").strip(),
         review_db_path=(env.get("REVIEW_DB_PATH") or "").strip() or "reviews.db",
         gather_context=_truthy(env.get("GATHER_CONTEXT")),
+        llm_thinking=thinking,
+        llm_effort=effort,
     )
 
 

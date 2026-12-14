@@ -114,6 +114,7 @@ provide the comparison.
 | `LLM_PROVIDER`, `LLM_MODEL`, `<PROVIDER>_API_KEY` | See above. Startup fails naming the missing variable. |
 | `GITHUB_TOKEN` | GitHub access token (optional for public repos; required to publish). |
 | `REVIEW_DB_PATH` | SQLite file for review jobs (default `reviews.db`). |
+| `LLM_THINKING`, `LLM_EFFORT` | Anthropic only, optional. `LLM_THINKING=summarized` returns readable summaries of the model's adaptive thinking (logged per call, and visible in LangSmith); `LLM_EFFORT` is `low`, `medium`, `high`, `xhigh` or `max`. Empty = model defaults. Thinking tokens are billed whether or not you display them; the summary is not the raw chain of thought. |
 | `GATHER_CONTEXT` | `true` turns on [context gathering](#context-gathering-react-step) (default off). |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional tracing (default project `pr-review-agent`). Run metadata has no code or PR content, but LangSmith also records LLM call inputs/outputs, which **include the diff and file source**: leave tracing off for code you can't share with LangSmith. |
 | `APP_ENV` | Label sent as trace metadata. |
