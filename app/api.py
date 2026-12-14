@@ -32,12 +32,24 @@ class ReviewRequest(BaseModel):
     force: bool = False  # review again even if a stored result matches
 
 
+def _show_agent_logs() -> None:
+    """Print the agent's step-by-step log (node steps, ReAct thoughts and tool calls) to the server console."""
+    log = logging.getLogger("app")
+    if not log.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S"))
+        log.addHandler(handler)
+        log.propagate = False
+    log.setLevel(logging.INFO)
+
+
 def create_app(settings: Optional[Settings] = None, *, store: Optional[ReviewStore] = None,
                llm_factory: Optional[Callable[[Settings], StructuredLLM]] = None,
                github_factory: Optional[Callable[[Settings], GitHubClient]] = None) -> FastAPI:
     if settings is None:
         settings = load_settings()
         configure_tracing(settings)
+        _show_agent_logs()
     store = store or ReviewStore(settings.review_db_path)
     store.mark_interrupted()
     make_llm = llm_factory or (lambda s: LangChainStructuredLLM(s))

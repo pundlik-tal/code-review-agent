@@ -82,6 +82,10 @@
   .vchip.clean { background:var(--ok-bg); color:var(--ok); }
   .prtitle { font-size:17px; font-weight:650; margin:12px 0 2px; }
   .meta { color:var(--muted); font-size:13px; }
+  .trace summary { cursor:pointer; }
+  .trace ol { margin:12px 0 0; padding-left:20px; }
+  .trace li { margin-bottom:10px; }
+  .tracedetail { margin:4px 0 0; white-space:pre-wrap; font:12px/1.5 ui-monospace,Consolas,monospace; color:var(--muted); }
   .meta b { color:var(--ink); font-weight:600; }
   .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:16px; }
   @media (max-width:560px) { .stats { grid-template-columns:repeat(2,1fr); } }
@@ -355,6 +359,16 @@ function findingCard(f, i) {
   </article>`;
 }
 
+function traceCard(trace) {
+  if (!trace.length) return "";
+  const rows = trace.map(t => `<li><div class="line"><b>${t.step}. ${esc(t.node)}</b>
+      <span class="meta">${esc(t.kind)} · ${t.ms} ms${t.pass ? ` · pass ${t.pass}` : ""}</span></div>
+      ${t.detail ? `<pre class="tracedetail">${esc(t.detail)}</pre>` : ""}</li>`).join("");
+  return `<details class="card trace" open><summary><b>Agent trace</b>
+    <span class="meta">every step, with the context agent's reasoning for each tool call</span></summary>
+    <ol>${rows}</ol></details>`;
+}
+
 function render() {
   const {id, row, note} = current, rep = row.report;
   markActive();
@@ -405,6 +419,7 @@ function render() {
     html += `<div class="section-title"><h3>Resolved</h3><span class="meta">Fixed since an earlier review</span></div>
       <ul class="resolved">${resolved.map(f => `<li><s>${esc(f.title)}</s> <span class="meta">${esc(f.severity)}</span></li>`).join("")}</ul>`;
   }
+  html += traceCard(rep.trace || []);
   $("out").innerHTML = html;
 
   const again = $("again");

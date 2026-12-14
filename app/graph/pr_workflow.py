@@ -74,6 +74,8 @@ def _timed(name: str, fn: Callable[[PRReviewState], dict[str, Any]]) -> Callable
         metrics["node_latency_ms"] = latency
         event = {"step": len(state["trace"]) + 1, "node": name, "kind": NODE_KIND[name], "ms": ms,
                  "pass": update.get("pass_no", state.get("pass_no", 0)), "detail": detail}
+        logger.info("step %d %s (%s, pass %s, %d ms): %s", event["step"], name, event["kind"], event["pass"],
+                    ms, detail or "-")
         return {**update, "metrics": metrics, "trace": [*state["trace"], event]}
     return wrapper
 

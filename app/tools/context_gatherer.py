@@ -10,6 +10,8 @@ import posixpath
 from dataclasses import dataclass, field
 from typing import Optional
 
+from langsmith import traceable
+
 from app.config import MAX_FILE_CHARS
 from app.github.client import GitHubClient, GitHubError, GitHubNotFound
 from app.github.url import PRRef
@@ -20,6 +22,13 @@ from app.tools.diff_parser import render_source
 from app.tools.secret_scan import redact
 
 logger = logging.getLogger(__name__)
+
+
+# process_inputs keeps the tool object (it holds the GitHub client and token) out of the trace
+@traceable(run_type="tool", process_inputs=lambda inputs: {"argument": inputs.get("argument")})
+def _run_tool(name: str, tool, argument: str) -> str:
+    """Run one tool as its own LangSmith span, so each call shows its input and result (no-op if tracing is off)."""
+    return tool(argument)
 
 MAX_TOOL_CALLS = 5
 MAX_FETCHED_FILES = 20          # per review, shared by both tools
@@ -137,7 +146,9 @@ def gather(llm: StructuredLLM, tools: RepoTools, task: str) -> Gathered:
             step = llm.invoke(purpose="context", schema=ContextAction,
                               system_prompt=system_prompt, user_message=message)
             thought = redact(" ".join(step.thought.split()))  # one line, for the trace
+            logger.info("ReAct %d/%d thought: %s", used + 1, MAX_TOOL_CALLS, thought)
             if step.action == "finish":
+                logger.info("ReAct %d/%d action: finish", used + 1, MAX_TOOL_CALLS)
                 result.finish_reason = thought
                 break
             call = (step.action, step.argument.strip())
@@ -148,11 +159,14 @@ def gather(llm: StructuredLLM, tools: RepoTools, task: str) -> Gathered:
                     raise ToolError("already done")
                 seen.add(call)
                 tool = tools.search_callers if call[0] == "search_callers" else tools.read_file
-                observation = _clip(tool(call[1]))
+                observation = _clip(_run_tool(call[0], tool, call[1],
+                                              langsmith_extra={"name": call[0], "metadata": {"thought": thought}}))
                 ok = True
                 useful.append(f"## {label}\n{observation}")
             except (ToolError, GitHubNotFound) as exc:
                 observation = f"ERROR: {exc}"
+            logger.info("ReAct %d/%d action: %s -> %s | %s", used + 1, MAX_TOOL_CALLS, label,
+                        "ok" if ok else "failed", observation.split("\n", 1)[0][:200])
             result.calls.append((*call, ok, thought))
             history.append(f"## {label}\n{observation}")
     except (LLMError, GitHubError) as exc:

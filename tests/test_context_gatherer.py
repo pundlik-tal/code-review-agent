@@ -149,3 +149,13 @@ def test_rate_limit_while_gathering_does_not_fail_the_review():
     state = review(llm_with(act("search_callers", "charge")), Limited())
     assert state["final_response"]["completion_status"] == "completed"
     assert "stopped early: rate limit" in context_node(state)["detail"]
+
+
+def test_each_react_step_is_logged_with_the_models_thought(caplog):
+    llm = FakeLLM(context=[act("search_callers", "charge", "signature changed"), act("finish", thought="enough")])
+    with caplog.at_level("INFO", logger="app.tools.context_gatherer"):
+        gather(llm, repo_tools(repo_github()), "task")
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "thought: signature changed" in text
+    assert "action: search_callers(charge) -> ok" in text
+    assert "thought: enough" in text and "action: finish" in text
