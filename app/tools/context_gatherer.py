@@ -118,7 +118,8 @@ def _clip(text: str) -> str:
 @dataclass
 class Gathered:
     context: str = ""   # successful tool results only; the model's own thoughts are not passed on
-    calls: list[tuple[str, str, bool]] = field(default_factory=list)  # (action, argument, ok)
+    calls: list[tuple[str, str, bool, str]] = field(default_factory=list)  # (action, argument, ok, thought)
+    finish_reason: str = ""  # the model's thought when it chose `finish`
     error: str = ""     # why gathering stopped early
 
 
@@ -135,7 +136,9 @@ def gather(llm: StructuredLLM, tools: RepoTools, task: str) -> Gathered:
                        f"</related_context>\n\nTool calls left: {MAX_TOOL_CALLS - used}")
             step = llm.invoke(purpose="context", schema=ContextAction,
                               system_prompt=system_prompt, user_message=message)
+            thought = redact(" ".join(step.thought.split()))  # one line, for the trace
             if step.action == "finish":
+                result.finish_reason = thought
                 break
             call = (step.action, step.argument.strip())
             label = f"{call[0]}({call[1]})"
@@ -150,7 +153,7 @@ def gather(llm: StructuredLLM, tools: RepoTools, task: str) -> Gathered:
                 useful.append(f"## {label}\n{observation}")
             except (ToolError, GitHubNotFound) as exc:
                 observation = f"ERROR: {exc}"
-            result.calls.append((*call, ok))
+            result.calls.append((*call, ok, thought))
             history.append(f"## {label}\n{observation}")
     except (LLMError, GitHubError) as exc:
         result.error = str(exc)
